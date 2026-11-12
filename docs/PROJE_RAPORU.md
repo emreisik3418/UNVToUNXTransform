@@ -1,0 +1,277 @@
+# UNV → UNX Dönüşüm Aracı — Proje Raporu
+
+> Kapsam: `main` dalındaki 8 commit (28–31 Ağustos 2026) ve mevcut kaynak kodun incelenmesi.
+> Hazırlanma tarihi: 12 Kasım 2026
+
+---
+
+## 1. Özet
+
+Bu proje, SAP BusinessObjects 4.3 ortamındaki Web Intelligence (WebI) raporlarının veri kaynaklarını eski **UNV** (klasik universe) formatından yeni **UNX** (Information Design Tool universe) formatına **toplu ve otomatik** olarak taşıyan bir .NET 9 konsol uygulamasıdır.
+
+Elle yapıldığında her rapor için CMC/WebI üzerinde tek tek "Change Source" işlemi gerektiren bu iş, araç sayesinde:
+
+1. Excel'den okunan **UNV ID → UNX ID** eşleme listesine göre,
+2. Depodaki (veya belirli bir klasördeki) tüm WebI dokümanları taranarak,
+3. Eşleşen her doküman önce **yedeklenip**, sonra veri kaynağı **değiştirilip kaydedilerek**
+
+otomatik yapılmaktadır.
+
+Geliştirme sürecinin büyük kısmı, gerçek ortamda uzun süren (saatler mertebesinde) ve binlerce doküman içeren çalıştırmalarda karşılaşılan **SAP tarafı hataların (WSR/RWI kodları)**, **bağlantı/oturum sorunlarının** ve **performans darboğazlarının** giderilmesine harcanmıştır.
+
+| Metrik | Değer |
+|---|---|
+| Dil / Platform | C# / .NET 9 (konsol uygulaması) |
+| Toplam kod | ~1.670 satır (24 dosya) |
+| Commit sayısı | 8 |
+| Geliştirme aralığı | 28.08.2026 – 31.08.2026 |
+| Harici bağımlılıklar | ExcelDataReader, Microsoft.Extensions.* (DI, Configuration, Http) |
+| Hedef API | SAP BO RESTful Web Services (`/biprws`) — `v1/cmsquery`, `raylight/v1/documents` |
+
+---
+
+## 2. Mimari
+
+Uygulama klasik katmanlı bir yapıdadır; bağımlılıklar `Microsoft.Extensions.DependencyInjection` ile çözülür (`Program.cs:204`).
+
+```
+UNVToUNXTransform/
+├── Program.cs                     → Akış orkestrasyonu (Faz 0 tarama, Faz 1 yedek, Faz 2 dönüşüm)
+├── appsettings.json               → SAP BO bağlantı + performans + uygulama ayarları
+├── Configuration/
+│   ├── SapBoConfiguration.cs      → BaseUrl, kimlik bilgileri, MaxParallelism, BatchSize, Timeout, PageSize
+│   └── ApplicationConfiguration.cs→ OutputDirectory, MappingFileName, SourceFolderId
+├── Infrastructure/
+│   ├── HttpClientWrapper.cs       → Tüm HTTP çağrıları, hata yakalama, geçici hata retry, token header
+│   ├── ConsoleLogger.cs           → Renkli konsol + günlük log dosyası (Logs/Log_yyyyMMdd.txt)
+│   └── SapSessionExpiredException → 401/403 durumunu üst katmana taşıyan özel exception
+├── Services/
+│   ├── AuthenticationService.cs   → logon/long, logoff, thread-safe re-logon
+│   ├── DocumentService.cs         → CMS sorgusu, data provider tarama, kopyalama, mapping, kaydetme, oturum kapatma
+│   └── ExcelMappingService.cs     → Excel'den UNV→UNX eşleme listesi okuma
+└── Models/                        → CMS, Document, DataProvider, DataSourceMapping DTO'ları
+```
+
+### Katmanların sorumlulukları
+
+| Katman | Sorumluluk |
+|---|---|
+| **HttpClientWrapper** | Ham HTTP. Başarısız yanıtlarda SAP'nin döndürdüğü gövdeyi loglar; 401/403'ü `SapSessionExpiredException`'a çevirir; ağ seviyesindeki geçici hataları (timeout, IO, socket) bir kez sessizce tekrar dener. |
+| **AuthenticationService** | Oturum açma/kapama ve token yönetimi. Re-logon `SemaphoreSlim` ile kilitlidir; paralel görevler aynı anda birden fazla logon yapamaz. |
+| **DocumentService** | İş mantığı. Her public operasyon `ExecuteWithSessionRetryAsync` ile sarılıdır: oturum düşerse otomatik yeniden giriş + tek tekrar. |
+| **Program** | Fazların sırası, eşleştirme ve gruplama mantığı. |
+
+---
+
+## 3. Uygulama Mantığı — Uçtan Uca Akış
+
+```
+ ┌───────────────┐   ┌─────────────────┐   ┌────────────────────────────┐
+ │ 1. Logon      │──▶│ 2. Excel oku    │──▶│ 3. Tarama (paralel)         │
+ │ logon/long    │   │ Source UNV ID → │   │ cmsquery (sayfalı) +        │
+ └───────────────┘   │ Target UNX ID   │   │ her doküman için            │
+                     └─────────────────┘   │ GET .../dataproviders       │
+                                           └──────────────┬─────────────┘
+                                                          ▼
+ ┌───────────────┐   ┌─────────────────────────┐   ┌──────────────────────┐
+ │ 6. Logoff     │◀──│ 5. FAZ 2: Dönüşüm        │◀──│ 4. FAZ 1: Yedekleme   │
+ │ (finally)     │   │ GET mapping planı →      │   │ POST documents?       │
+ └───────────────┘   │ POST mapping planı →     │   │ sourceId=... (kopya)  │
+                     │ PUT kaydet → PUT kapat   │   │ → kopyanın oturumunu  │
+                     └─────────────────────────┘   │   kapat               │
+                                                   └──────────────────────┘
+```
+
+### 3.1 Kimlik doğrulama (`AuthenticationService.LogonAsync`)
+- `POST logon/long` ile kullanıcı adı/şifre/AuthType (`secEnterprise` vb.) gönderilir.
+- Dönen `logonToken`, tüm sonraki isteklere `X-SAP-LogonToken` header'ı olarak eklenir.
+- Logon'dan önce eski token header'ı **mutlaka temizlenir** (bkz. §5, commit `4b742d1`).
+- Uygulama nasıl biterse bitsin `finally` bloğunda `logoff` çağrılır (`Program.cs:193`).
+
+### 3.2 Eşleme dosyasının okunması (`ExcelMappingService.ReadMappings`)
+- `ExcelDataReader` ile `.xls`/`.xlsx` otomatik algılanır, ilk sayfa okunur.
+- Başlıklar büyük/küçük harf duyarsız olarak `Source UNV ID` ve `Target UNX ID` aranır; bulunamazsa 0. ve 1. sütuna düşülür.
+- Source ID'si boş satırlar atlanır.
+
+### 3.3 Tarama (`DocumentService.GetDocumentsWithUnvDataSourcesAsync`)
+1. **CMS sorgusu:**
+   ```sql
+   SELECT SI_ID, SI_NAME, SI_CUID FROM CI_INFOOBJECTS
+   WHERE SI_KIND = 'Webi' AND SI_INSTANCE = 0
+     [AND SI_ANCESTOR = <SourceFolderId>]
+   ```
+   - `SI_INSTANCE = 0` → zamanlanmış çıktı (instance) değil, asıl dokümanlar.
+   - `SI_ANCESTOR` → yalnızca belirtilen klasör ve **tüm alt klasörleri**.
+   - Sonuçlar `page` / `pagesize` ile **sayfa sayfa** çekilir (kısa sayfa gelince durur).
+2. **Data provider listesi:** Dokümanlar `BatchSize` (varsayılan 100) büyüklüğünde gruplara bölünür; her grup içinde `MaxParallelism` (varsayılan 10) eşzamanlı istekle `GET raylight/v1/documents/{id}/dataproviders` çağrılır.
+3. Her data provider için `{DocumentId, DataProviderId, SourceUnvId = dataSourceId}` kaydı üretilir.
+4. **Oturum yönetimi:** Excel'deki hiçbir UNV ID'sini kullanmayan dokümanların WebI oturumu hemen kapatılır; eşleşenlerinki Faz 1/2'de tekrar kullanılmak üzere açık bırakılır.
+5. Batch içinde oturum düşerse yalnızca **başarısız olan dokümanlar** yeniden girişten sonra tekrar denenir.
+
+### 3.4 Eşleştirme ve gruplama (`Program.cs:84-103`)
+- Her data provider'ın `SourceUnvId`'si Excel listesinde aranır, bulunursa `TargetUnxId` atanır.
+- Hedefi olan kayıtlar **doküman bazında** gruplanır; doküman içinde de **hedef UNX bazında** alt gruplara ayrılır. Böylece aynı hedefe giden birden fazla data provider tek mapping çağrısıyla dönüştürülür.
+
+### 3.5 Faz 1 — Yedekleme
+- Herhangi bir değişiklik yapılmadan **önce**, eşleşen her doküman için
+  `POST raylight/v1/documents?sourceId={id}` ile `"<DokümanAdı>_Backup_yyyyMMdd_HHmmss"` adlı bir kopya oluşturulur.
+- Yedeğin WebI oturumu hemen kapatılır (bir daha dokunulmayacağı için).
+- Tüm yedekler bittikten sonra Faz 2'ye geçilir — yani dönüşüm sırasında bir hata çıksa bile her dokümanın yedeği zaten hazırdır.
+
+### 3.6 Faz 2 — Veri kaynağı dönüşümü (`ChangeDataSourceAsync` / `TryApplyMappingAsync`)
+Her (doküman, hedef UNX) grubu için:
+1. `GET raylight/v1/documents/{id}/dataproviders/mappings?originDataProviderIds=..&targetDataSourceId=..` → SAP'nin **otomatik oluşturduğu eşleme planı** (JSON) alınır. Parametreler URL-encode edilir.
+2. Plan **değiştirilmeden** `POST .../dataproviders/mappings` ile geri gönderilir → dönüşüm uygulanır.
+3. Toplu çağrı başarısız olursa, data provider'lar **tek tek** denenir; böylece hatalı olan bir DP diğerlerini engellemez ve log'da hangi DP'nin sorunlu olduğu açıkça görünür.
+4. Başarılı ise `PUT raylight/v1/documents/{id}` (`{"document":{}}`) ile kaydedilir.
+5. Doküman tamamlanınca boş gövdeli `PUT` ile WebI oturumu kapatılır.
+
+---
+
+## 4. Konfigürasyon
+
+```json
+"SapBo": {
+  "BaseUrl": "http://server:6405/biprws/",
+  "UserName": "...", "Password": "...", "AuthType": "secEnterprise",
+  "MaxParallelism": 10,          // Tarama sırasında eşzamanlı istek sayısı
+  "BatchSize": 100,              // İlerleme raporlama/retry birimi
+  "RequestTimeoutSeconds": 100,  // İstek başına HTTP timeout
+  "CmsQueryPageSize": 200        // cmsquery sayfa büyüklüğü
+},
+"Application": {
+  "OutputDirectory": ".",
+  "MappingFileName": "DataSourceMapping.xlsx",
+  "SourceFolderId": null         // Klasör SI_ID'si → yalnızca o klasör ağacı taranır
+}
+```
+
+---
+
+## 5. Commit Geçmişi — Neler Yaptık?
+
+| # | Commit | Tarih | Konu | Tür |
+|---|---|---|---|---|
+| 1 | `8a5474a` | 28.08 | İlk sürüm + reaktif re-logon, DP bazlı fallback, yapılandırılabilir paralellik | Temel + Performans |
+| 2 | `6d9cb99` | 28.08 | CMS sorgusu sayfalama, klasör filtresi, URL-encoding | Doğruluk |
+| 3 | `63cf1b2` | 28.08 | WebI oturumlarını kapatma (RWI 00239) | Kaynak yönetimi |
+| 4 | `a9752be` | 28.08 | **KRİTİK:** Oturum kapatmada DELETE yerine boş PUT | Veri güvenliği |
+| 5 | `1eb524b` | 28.08 | Oturum kapatma için retry + sessiz loglama | Dayanıklılık |
+| 6 | `4b742d1` | 30.08 | Sonsuz re-logon döngüsü düzeltmesi | Dayanıklılık |
+| 7 | `1841fcd` | 30.08 | Uzun çalıştırmada timeout: connection pool geri dönüşümü + transport retry | Performans + Dayanıklılık |
+| 8 | `78b6a87` | 31.08 | WSR 00400: eşleşen dokümanların oturumunu açık tutma | Doğruluk |
+
+### 5.1 `8a5474a` — İlk sürüm
+Uygulamanın temel iskeleti: logon, Excel okuma, tarama, yedekleme ve dönüşüm. Bu commit, git öncesi dönemde yapılmış ilk iyileştirmeleri de içerir:
+- **Reaktif re-logon:** Önceden her batch'te koşulsuz logoff/logon yapılıyordu. Artık yalnızca sunucu 401/403 döndürdüğünde yeniden giriş yapılıyor (`ExecuteWithSessionRetryAsync`).
+- **DP bazlı fallback (WSR 00101):** Toplu mapping başarısız olursa DP'ler tek tek deneniyor.
+- **Yapılandırılabilir** `MaxParallelism`, `BatchSize`, `RequestTimeoutSeconds`.
+- Daha önce sessizce yutulan doküman bazlı hatalar artık loglanıyor.
+
+### 5.2 `6d9cb99` — Sayfalama, klasör filtresi, encoding
+- **Sorun:** SAP `cmsquery` varsayılan olarak sadece **50 sonuç** döndürüyor ve geri kalanını sessizce kesiyordu → büyük depolarda dokümanların çoğu hiç taranmıyordu.
+  **Çözüm:** `page`/`pagesize` ile tüm sayfalar dolaşılıyor.
+- **Yeni özellik:** `SourceFolderId` ile `SI_ANCESTOR` filtresi — tek bir klasör ağacında pilot çalıştırma yapılabiliyor.
+- **Sorun:** `"targetDatasourceId must not be null"` hatası. UNX CUID'leri `+`, `/`, `=` karakterleri içeriyor; URL'de encode edilmeden gönderildiğinde sunucu değeri bozuyordu.
+  **Çözüm:** `Uri.EscapeDataString` ile encode.
+- Excel'de Target UNX ID'si boşsa bozuk istek atmak yerine anlaşılır bir hata loglanıyor.
+
+### 5.3 `63cf1b2` — WebI oturumlarını kapatma (RWI 00239)
+- **Sorun:** `raylight/v1/documents/{id}/...` çağrılarının her biri WebI Processing Server'da bir oturum açıyor ve açık bırakıyordu. Binlerce dokümanlık tarama sunucunun bağlantı limitini doldurup `WSR 00999 / RWI 00239: The maximum connection limit has been reached` hatasına yol açıyordu.
+- **Çözüm:** Tarama sonrası, yedekleme sonrası ve kaydetme sonrası `CloseDocumentAsync` çağrısı eklendi (bu commit'te DELETE ile).
+
+### 5.4 `a9752be` — KRİTİK: DELETE kullanımının kaldırılması
+- **Sorun:** `DELETE raylight/v1/documents/{id}` WebI RESTful SDK'da desteklenen bir işlem **değil**. İstek sunucunun genel InfoStore silme işleyicisine düşerek oturumu kapatmak yerine **CMS'teki dokümanı siliyor** gibi göründü — işlenen her dokümanda hemen ardından *"The resource of type 'Document' ... does not exist"* hatası alındı.
+- **Çözüm:** SDK'nın Life Cycle Management bölümünde belgelenen yöntem kullanıldı: **boş gövdeli `PUT`**. Bu, değiştirilmemiş dokümanı kapatır, değiştirilmiş olanı kaydedip açık bırakır; **asla silmez**. Yanlışlıkla tekrar kullanılmasın diye `DeleteAsync` metodu tamamen kaldırıldı.
+- README'ye, o ara sürümü çalıştırmış olanlar için CMC ve `_Backup_` kopyaları üzerinden kontrol uyarısı eklendi.
+
+### 5.5 `1eb524b` — Oturum kapatmada retry ve sessiz loglama
+- **Sorun:** Paralel batch başlarken aynı anda açılan çok sayıda bağlantı, kapatma çağrısında ara sıra geçici hatalara yol açıyor ve log'a korkutucu bir `HTTP Put Exception` yazılıyordu (oysa doküman verisi zaten başarıyla okunmuştu).
+- **Çözüm:** `isBestEffort` parametresi ile genel ERROR logu bastırıldı; 300 ms bekleyip bir kez tekrar deneniyor; yine başarısızsa tek satırlık `[Non-critical]` uyarı yazılıyor (sunucu idle timeout'u oturumu zaten serbest bırakacak).
+
+### 5.6 `4b742d1` — Sonsuz re-logon döngüsü
+- **Sorun:** Token süresi dolduğunda re-logon isteği eski `X-SAP-LogonToken` header'ını hâlâ taşıyordu. SAP bunu *"Logon may not proceed because a session is already associated with this request"* diye reddediyordu; sonraki her istek sonsuza kadar yeniden giriş denemeye takılıyordu.
+- **Çözüm:** `ClearAuthorizationHeader()` eklendi ve `LogonAsync` başında çağrılıyor.
+
+### 5.7 `1841fcd` — Uzun çalıştırmada timeout'lar
+- **Sorun:** ~1,5 saat sonra **tüm istekler** `HttpClient.Timeout` / aborted I/O hatası vermeye başlıyordu.
+- **Kök neden:** `SocketsHttpHandler` TCP bağlantılarını varsayılan olarak süresiz havuzda tutar. Aradaki bir cihaz (firewall, load balancer, SAP Web Dispatcher) bağlantıyı sessizce kopardığında, ölü bağlantı havuzda kalıyor ve ona yönlendirilen her istek timeout'a kadar asılı kalıyordu.
+- **Çözüm:**
+  - `PooledConnectionLifetime = 4 dk`, `PooledConnectionIdleTimeout = 2 dk` → bağlantılar periyodik olarak yenileniyor (`Program.cs:241-242`).
+  - `SendWithTransientRetryAsync`: HTTP status kodu taşımayan ağ hataları (`IOException`, `SocketException`, `TaskCanceledException`) için 2 sn bekleyip **yeni bir bağlantı üzerinden** bir kez tekrar deneme (`HttpClientWrapper.cs`).
+
+### 5.8 `78b6a87` — WSR 00400
+- **Sorun:** Tarama, data provider'larını okuduktan sonra **her** dokümanın oturumunu kapatıyordu. Faz 2'de aynı doküman ID'si üzerinden mapping GET yapıldığında `WSR 00400: The resource of type Document ... does not exist` hatası alınıyordu. Bu hata daha önce, kapatma çağrılarının çoğu geçici hatalarla sessizce başarısız olduğu için maskeleniyordu; `1eb524b`'deki retry kapatmayı güvenilir hale getirince ortaya çıktı.
+- **Çözüm:** Tarama sırasında yalnızca **eşleşmeyen** dokümanların oturumu kapatılıyor; eşleşenler Faz 1/2 için açık bırakılıyor. Bunun için `GetDocumentsWithUnvDataSourcesAsync` artık hedef UNV ID kümesini parametre olarak alıyor.
+
+---
+
+## 6. Performans İyileştirmeleri
+
+Tarama aşaması **CPU değil gecikme (latency) sınırlıdır**: zamanın neredeyse tamamı SAP'nin yanıtını beklemekle geçer. Bu yüzden iyileştirmelerin çoğu (a) gereksiz istekleri kaldırmaya, (b) bekleme sürelerini paralel yürütmeye ve (c) uzun çalıştırmalarda takılmaları önlemeye yöneliktir.
+
+| # | İyileştirme | Öncesi | Sonrası | Etki |
+|---|---|---|---|---|
+| P1 | **Paralel data provider taraması** | Dokümanlar sırayla | `SemaphoreSlim(MaxParallelism)` ile N eşzamanlı istek | Tarama süresi yaklaşık `MaxParallelism` katı kısalır (10 → ~10x) |
+| P2 | **Reaktif re-logon** | Her batch'te koşulsuz logoff + logon | Yalnızca 401/403 gelince | Batch başına 2 gereksiz round-trip ve oturum açma maliyeti ortadan kalktı |
+| P3 | **Sadece başarısızları yeniden deneme** | — | Oturum düşerse batch'in tamamı değil, sadece `failedEntries` tekrar çalışır | Re-logon sonrası tekrar iş yapılmaz |
+| P4 | **Thread-safe tek re-logon** | — | `_relogonLock` semaforu | 10 paralel görev aynı anda 401 alsa bile çakışan logon fırtınası oluşmaz |
+| P5 | **CMS sorgusu sayfalama** | Varsayılan 50 sonuç (veri kaybı) | 200'lük sayfalar (ayarlanabilir) | Hem doğruluk (tüm dokümanlar) hem de 50'lik sayfalara göre 4x daha az sorgu |
+| P6 | **Klasör kapsamlama** (`SI_ANCESTOR`) | Tüm depo | İstenen klasör ağacı | Pilot/kademeli geçişlerde taranan doküman sayısı ciddi şekilde azalır |
+| P7 | **WebI oturumlarının serbest bırakılması** | Oturumlar birikip limit dolunca çalıştırma kilitleniyordu | Eşleşmeyenler anında kapanıyor | Uzun çalıştırmalar RWI 00239 ile durmuyor; WIPS üzerindeki yük azalıyor |
+| P8 | **Connection pool geri dönüşümü** | Ölü TCP bağlantıları süresiz havuzda | 4 dk ömür / 2 dk idle limiti | ~1,5 saat sonra başlayan toplu timeout'lar giderildi |
+| P9 | **Transport seviyesi tek retry** | Tek bir kopuk bağlantı dokümanı başarısız sayıyordu | 2 sn sonra yeni bağlantıda tekrar | Geçici ağ hataları işi düşürmüyor |
+| P10 | **Hedef bazlı DP gruplama** | — | Aynı hedefe giden DP'ler tek mapping çağrısında | Doküman başına GET/POST sayısı azalır |
+| P11 | **DP bazlı fallback** | Bir hatalı DP tüm dokümanı düşürüyordu | Toplu başarısızlıkta DP'ler tek tek | Kısmi başarı; yeniden çalıştırma ihtiyacı azalır |
+| P12 | **Yapılandırılabilir ayarlar** | Sabit değerler | `MaxParallelism`, `BatchSize`, `RequestTimeoutSeconds`, `CmsQueryPageSize` | Sunucu kapasitesine göre kod değiştirmeden ayar |
+
+### Ayar önerileri
+- Sunucu rahatsa `MaxParallelism` 20–25'e çıkarılabilir; WIPS zorlanıyor veya RWI 00239 görülüyorsa düşürülmelidir.
+- Büyük dokümanlarda timeout alınıyorsa `RequestTimeoutSeconds` artırılmalıdır. Not: transport retry nedeniyle tek bir çağrı en kötü durumda yaklaşık `2 × RequestTimeoutSeconds` sürebilir.
+
+---
+
+## 7. Hata Yönetimi ve Dayanıklılık Özeti
+
+| SAP Hatası / Durum | Anlamı | Aracın davranışı |
+|---|---|---|
+| HTTP 401/403 | Oturum süresi doldu | Header temizlenir → re-logon → işlem bir kez tekrarlanır |
+| WSR 00101 | Otomatik mapping planı reddedildi (free-hand SQL, LOV'lu prompt, hedefte olmayan obje) | DP'ler tek tek denenir; sorunlu DP ID'si loglanır |
+| `targetDatasourceId must not be null` | Target ID bozuk/boş | URL-encode + boş Target için erken hata |
+| WSR 00999 / RWI 00239 | WIPS bağlantı limiti doldu | Oturumlar boş PUT ile kapatılır |
+| WSR 00400 | Doküman oturumu bulunamıyor | Eşleşen dokümanların oturumu tarama sonrası açık bırakılır |
+| Timeout / IOException / SocketException | Kopuk bağlantı | Pool yenileme + bir kez retry |
+| Herhangi bir istisna | — | `finally` bloğunda her durumda logoff |
+
+Tüm loglar hem konsola (renkli) hem de `Logs/Log_yyyyMMdd.txt` dosyasına yazılır; SAP'nin döndürdüğü hata gövdesi her zaman loglanır.
+
+---
+
+## 8. Tespit Edilen Riskler ve Öneriler
+
+İnceleme sırasında fark edilen, ileride ele alınması faydalı olabilecek noktalar (öncelik sırasıyla):
+
+1. **POST isteklerinde retry ve idempotency.** `SendWithTransientRetryAsync` POST'ları da tekrar deniyor. İlk istek sunucuya ulaşıp yanıt yolda kaybolursa, doküman kopyalama (`CopyDocumentAsync`) **çift yedek** oluşturabilir; mapping POST'u da iki kez uygulanabilir. Öneri: retry'ı GET/PUT ile sınırlamak veya POST için tekrar öncesi durum kontrolü yapmak.
+2. **Açık bırakılan oturumların süresi.** Eşleşen dokümanların oturumları tarama bitene kadar açık kalıyor. Tarama uzun sürerse (a) eşleşen doküman sayısı fazlaysa bağlantı limiti yine dolabilir, (b) WIPS idle timeout'u oturumu Faz 2'den önce kapatıp WSR 00400'ü geri getirebilir. Öneri: eşleşenlerin de oturumunu kapatıp Faz 1/2'de dokümanı yeniden açmak, ya da WSR 00400 alındığında dokümanı yeniden açıp tekrar denemek.
+3. **Faz 1 ve Faz 2 sıralı çalışıyor.** Tarama paralel olsa da yedekleme ve dönüşüm tek tek ilerliyor. Çok sayıda eşleşen dokümanda, düşük bir paralellikle (ör. 3–5) çalıştırmak süreyi belirgin şekilde kısaltabilir.
+4. **Kaydetme sıklığı.** `SaveDocumentAsync` her hedef grup için ayrı çağrılıyor; birden fazla hedef UNX'e giden dokümanlarda tek bir kayıt (tüm gruplar bittikten sonra) yeterli olabilir.
+5. **Yedek başarısızsa dönüşüm devam ediyor.** `Backup failed ... Proceeding with caution` loglanıp Faz 2'de doküman yine dönüştürülüyor. Güvenlik açısından yedeği alınamayan dokümanları atlamak tercih edilebilir.
+6. **Log dosyasına eşzamanlı yazma.** `ConsoleLogger` paralel görevlerden `File.AppendAllText` ile kilitsiz yazıyor; çakışmada hata sessizce yutulduğu için bazı log satırları dosyaya düşmeyebilir. Öneri: `lock` eklemek.
+7. **Raporlama metni.** Sonuç mesajındaki `matchCount` doküman değil **data provider** sayısıdır (`Program.cs:180`); mesaj yanıltıcı olabilir.
+8. **Dry-run modu yok.** Yalnızca tarama + eşleştirme raporu üretip hiçbir değişiklik yapmayan bir mod, prod öncesi doğrulama için faydalı olur.
+9. **Kimlik bilgileri.** `appsettings.json` içinde şifre düz metin (repoda şu an yer tutucu). Gerçek değerler için ortam değişkeni veya user-secrets kullanılması önerilir.
+10. **Test yok.** Eşleştirme/gruplama mantığı ve Excel okuma birim testleriyle güvence altına alınabilir.
+
+---
+
+## 9. Sonuç
+
+Kısa bir sürede (4 gün, 8 commit) araç, çalışan bir prototipten gerçek bir SAP BO ortamında **saatler süren, binlerce dokümanlık** çalıştırmaları tamamlayabilen bir hale getirildi. Bunu sağlayan ana adımlar:
+
+- **Doğruluk:** sayfalama ile eksik taramanın giderilmesi, CUID encoding, WSR 00400 düzeltmesi.
+- **Veri güvenliği:** dönüşümden önce tüm dokümanların yedeklenmesi ve dokümanları silebilen DELETE çağrısının kaldırılması.
+- **Kaynak yönetimi:** WebI oturumlarının doğru şekilde serbest bırakılması.
+- **Dayanıklılık:** reaktif ve thread-safe re-logon, sonsuz döngü düzeltmesi, bağlantı havuzu yenileme, geçici hata retry'ları.
+- **Performans:** paralel tarama, gereksiz logon'ların kaldırılması, daha büyük sayfalar, klasör kapsamlama ve yapılandırılabilir ayarlar.
+
+§8'deki öneriler, özellikle POST retry idempotency'si ve açık bırakılan oturumların ömrü, bir sonraki iterasyonun konusu olabilir.
