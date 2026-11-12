@@ -1,7 +1,9 @@
 # UNV → UNX Dönüşüm Aracı — Proje Raporu
 
-> Kapsam: `main` dalındaki 8 commit (28–31 Ağustos 2026) ve mevcut kaynak kodun incelenmesi.
+> Kapsam: `main` dalındaki 8 commit (28–31 Ağustos 2026), `fix/per-document-processing` dalındaki 2 commit (22 Ekim 2026) ve her iki dalın kaynak kodunun incelenmesi.
 > Hazırlanma tarihi: 12 Kasım 2026
+>
+> **Not:** §2–§7 `main` dalını anlatır. `fix/per-document-processing` dalı akışı kökten değiştirir ve **§8**'de ayrıca ele alınmıştır. Bu dal henüz `main`'e birleştirilmemiştir.
 
 ---
 
@@ -23,8 +25,8 @@ Geliştirme sürecinin büyük kısmı, gerçek ortamda uzun süren (saatler mer
 |---|---|
 | Dil / Platform | C# / .NET 9 (konsol uygulaması) |
 | Toplam kod | ~1.670 satır (24 dosya) |
-| Commit sayısı | 8 |
-| Geliştirme aralığı | 28.08.2026 – 31.08.2026 |
+| Commit sayısı | 8 (`main`) + 2 (`fix/per-document-processing`) |
+| Geliştirme aralığı | 28.08.2026 – 31.08.2026, 22.10.2026 |
 | Harici bağımlılıklar | ExcelDataReader, Microsoft.Extensions.* (DI, Configuration, Http) |
 | Hedef API | SAP BO RESTful Web Services (`/biprws`) — `v1/cmsquery`, `raylight/v1/documents` |
 
@@ -247,24 +249,134 @@ Tüm loglar hem konsola (renkli) hem de `Logs/Log_yyyyMMdd.txt` dosyasına yazı
 
 ---
 
-## 8. Tespit Edilen Riskler ve Öneriler
+## 8. `fix/per-document-processing` Dalı — Doküman Bazlı İşleme (22.10.2026)
 
-İnceleme sırasında fark edilen, ileride ele alınması faydalı olabilecek noktalar (öncelik sırasıyla):
+Bu dal `main`'in son commit'inden (`78b6a87`) ayrılır ve 2 commit içerir. 15 dosyada yaklaşık 730 satır eklenip 630 satır silinmiştir. Uygulamanın akışı **"önce hepsini tara, sonra hepsini dönüştür"** modelinden **"her dokümanı baştan sona tek seferde işle"** modeline geçirilmiştir.
 
-1. **POST isteklerinde retry ve idempotency.** `SendWithTransientRetryAsync` POST'ları da tekrar deniyor. İlk istek sunucuya ulaşıp yanıt yolda kaybolursa, doküman kopyalama (`CopyDocumentAsync`) **çift yedek** oluşturabilir; mapping POST'u da iki kez uygulanabilir. Öneri: retry'ı GET/PUT ile sınırlamak veya POST için tekrar öncesi durum kontrolü yapmak.
-2. **Açık bırakılan oturumların süresi.** Eşleşen dokümanların oturumları tarama bitene kadar açık kalıyor. Tarama uzun sürerse (a) eşleşen doküman sayısı fazlaysa bağlantı limiti yine dolabilir, (b) WIPS idle timeout'u oturumu Faz 2'den önce kapatıp WSR 00400'ü geri getirebilir. Öneri: eşleşenlerin de oturumunu kapatıp Faz 1/2'de dokümanı yeniden açmak, ya da WSR 00400 alındığında dokümanı yeniden açıp tekrar denemek.
-3. **Faz 1 ve Faz 2 sıralı çalışıyor.** Tarama paralel olsa da yedekleme ve dönüşüm tek tek ilerliyor. Çok sayıda eşleşen dokümanda, düşük bir paralellikle (ör. 3–5) çalıştırmak süreyi belirgin şekilde kısaltabilir.
-4. **Kaydetme sıklığı.** `SaveDocumentAsync` her hedef grup için ayrı çağrılıyor; birden fazla hedef UNX'e giden dokümanlarda tek bir kayıt (tüm gruplar bittikten sonra) yeterli olabilir.
-5. **Yedek başarısızsa dönüşüm devam ediyor.** `Backup failed ... Proceeding with caution` loglanıp Faz 2'de doküman yine dönüştürülüyor. Güvenlik açısından yedeği alınamayan dokümanları atlamak tercih edilebilir.
-6. **Log dosyasına eşzamanlı yazma.** `ConsoleLogger` paralel görevlerden `File.AppendAllText` ile kilitsiz yazıyor; çakışmada hata sessizce yutulduğu için bazı log satırları dosyaya düşmeyebilir. Öneri: `lock` eklemek.
-7. **Raporlama metni.** Sonuç mesajındaki `matchCount` doküman değil **data provider** sayısıdır (`Program.cs:180`); mesaj yanıltıcı olabilir.
-8. **Dry-run modu yok.** Yalnızca tarama + eşleştirme raporu üretip hiçbir değişiklik yapmayan bir mod, prod öncesi doğrulama için faydalı olur.
+| Commit | Konu |
+|---|---|
+| `1860978` | Dokümanları tek tek işleme ile sunucu belleğinin şişmesinin önlenmesi |
+| `be4183f` | Dokümanları `Unused` durumuyla kapatma; `targetDatasourceId` parametre adı düzeltmesi |
+
+### 8.1 Çözülen sorun: WebI Processing Server bellek tükenmesi
+
+`main`'deki akışta (§3) tarama tüm dokümanları dolaşıyor, **eşleşen her dokümanı** Faz 1/2'de kullanılmak üzere WIPS'te açık bırakıyordu (bu WSR 00400 düzeltmesinin, `78b6a87`, doğrudan sonucuydu). Birkaç yüz eşleşen raporda bu, açık dokümanların WIPS belleğini **yaklaşık bir saat içinde** tüketmesine yol açıyordu. Bu risk bu raporun ilk sürümünde de öngörülmüştü (§9, madde 2).
+
+### 8.2 Yeni akış (`MigrationService`)
+
+```
+Excel oku ─▶ Logon ─▶ cmsquery (sayfalı) ─▶ Batch'ler (BatchSize = 50)
+                                               │
+                     ┌─────────────────────────┴───────────────────────┐
+                     │  Her doküman için (aynı anda en fazla MaxParallelism = 2):
+                     │   1. GET dataproviders      (doküman açılır)
+                     │   2. Eşleşme yoksa          → NoMatch
+                     │   3. DryRun ise             → WouldConvert
+                     │   4. Hedef UNX başına GET + POST mapping planı
+                     │   5. Bir DP bile başarısızsa → kaydetmeden çık (Failed)
+                     │   6. PUT kaydet              → Converted
+                     │   7. finally: PUT state="Unused" (doküman kapanır)
+                     └─────────────────────────┬───────────────────────┘
+                                               ▼
+                         Batch arası: logoff + logon (oturum yenileme)
+                                               ▼
+                        Özet + MigrationReport_<zaman>.csv
+```
+
+Temel garanti: **WIPS'te aynı anda en fazla `MaxParallelism` doküman açık kalır.** Doküman açıldığı oturumda dönüştürülüp kapatıldığı için, arada kapatılıp yeniden açılmaz; dolayısıyla WSR 00400 de yapısal olarak ortadan kalkar.
+
+### 8.3 Değişiklikler
+
+**Mimari / akış**
+- `Program.cs` sadeleşti (~165 satır azaldı). Orkestrasyon yeni `MigrationService`'e taşındı.
+- Excel artık **logon'dan önce** okunuyor: dosya yoksa sunucuda boşuna oturum açılmıyor.
+- Eşleme listesi `Dictionary` (büyük/küçük harf duyarsız) olarak tutuluyor. Önceki `FirstOrDefault` aramasının (her DP için O(n)) yerini O(1) arama aldı. Boş Target ID'ler ve **aynı UNV'nin iki farklı hedefe eşlenmesi** artık baştan uyarı olarak raporlanıyor.
+- **Yedekleme fazı (`CopyDocumentAsync`) kaldırıldı.** Güvenlik artık "yarım dönüşümü asla kaydetme" ilkesine dayanıyor (bkz. §8.5).
+
+**Doküman yaşam döngüsü**
+- Kısmen başarısız bir dönüşüm **kaydedilmiyor**. Doküman `{"document":{"state":"Unused"}}` ile kapatılıyor ve bellekteki değişiklikler atılıyor; rapor orijinal UNV'lerinde kalıyor.
+- `be4183f`: Sunucu `state: "Original"` değerini WSR 00100 ile reddettiği için tüm kapatmalar `Unused` ile yapılıyor. Ayrı bir "revert" çağrısına gerek kalmadı.
+- Boş gövdeli PUT (değiştirilmiş dokümanı **kaydeder**) yalnızca değişiklik yoksa yedek kapatma yöntemi olarak kullanılıyor. Kaydedilmemiş değişiklik varsa bu yönteme düşülmüyor, hata loglanıyor.
+- `ChangeDataSourceAsync` artık `bool` yerine **başarısız DP ID listesi** döndürüyor. Raporda hangi DP'lerin dönüşmediği isim isim yazılıyor.
+
+**Kritik düzeltme: parametre adı (`be4183f`)**
+- Mapping planı sorgusundaki parametre bu sunucuda `targetDatasourceId` (küçük **s**). `main`'deki `targetDataSourceId` yok sayılıyor ve WSR 00100 *"Argument targetDatasourceId must not be null"* hatası veriyordu. **Bu, `main`'in bu sunucuda dönüşüm yapamadığı anlamına gelir.** `6d9cb99`'daki URL-encoding düzeltmesi aynı hata mesajını hedefliyordu, ancak asıl neden parametre adının büyük/küçük harfiymiş.
+
+**Oturum ve thread güvenliği**
+- **Token, istek bazında gönderiliyor.** `HttpClient.DefaultRequestHeaders` paralel istekler sürerken değiştirilmeye uygun değil. Ayrıca `AddHttpClient` typed client'ı transient kaydettiği için `AuthenticationService` ve `DocumentService` **ayrı wrapper örnekleri** kullanıyordu. Token artık singleton `LogonTokenStore`'da tutuluyor ve her `HttpRequestMessage`'a ayrı ekleniyor.
+- **Yalnızca HTTP 401 oturum düşmesi sayılıyor.** 403, belirli bir nesnedeki yetki hatasıdır. Bunun re-logon tetiklemesi eski oturumu ve içindeki açık dokümanları sahipsiz bırakıyordu.
+- **`ReLogonAsync(failedToken)`:** Bekleyen işçi, kilidi aldığında token başka bir işçi tarafından zaten yenilenmişse yeni logon açmıyor. Re-logon öncesinde eski oturum `logoff` ile kapatılıyor.
+- **Logger thread-safe:** Konsol ve dosya yazımı `lock` altında. Paralel yazımda satır kaybı ve renk karışması giderildi.
+
+**Ağ / retry**
+- **Timeout olan POST'lar tekrar gönderilmiyor** (`retryOnTimeout: false`). Mapping planı uygulayan bir POST timeout olsa bile sunucuda çalışmaya devam ediyor olabilir. Tekrar göndermek hem yükü ikiye katlar hem de değişikliği iki kez uygulayabilir. GET/PUT için retry devam ediyor.
+- `HttpContent` her denemede fabrika fonksiyonuyla yeniden oluşturuluyor; gönderilmiş içerik tekrar kullanılmıyor.
+- `JsonSerializerOptions` statik tek örnek oldu (her yanıtta yeniden oluşturulmuyor). Yanıt nesneleri `using` ile serbest bırakılıyor.
+
+**Kullanılabilirlik**
+- **`DryRun`:** Hiçbir şey değiştirmeden hangi dokümanların dönüşeceğini raporlar.
+- **CSV raporu:** `MigrationReport_yyyyMMdd_HHmmss.csv` (UTF-8 BOM, Türkçe karakterler Excel'de düzgün görünür). Converted / Failed / Error / WouldConvert satırlarını içerir.
+- **Özet istatistikleri:** taranan, eşleşmeyen, dönüşen, başarısız, hatalı ve kapatılamayan doküman sayıları.
+- **Yeniden çalıştırma güvenli:** Dönüşmüş dokümanlar artık eşlenen UNV'yi kullanmadığı için otomatik atlanıyor. Yarıda kalan bir çalıştırma kaldığı yerden devam ettirilebilir.
+
+### 8.4 Performans açısından değerlendirme
+
+Bu dalın performans yaklaşımı `main`'den bilinçli olarak farklıdır. Hedef, **ham hız yerine sunucuyu yormadan, saatlerce kesintisiz çalışabilmektir.**
+
+| Konu | `main` | `fix/per-document-processing` | Gerekçe |
+|---|---|---|---|
+| Aynı anda açık doküman | Eşleşen dokümanların **tamamı** (yüzlerce) | En fazla `MaxParallelism` (2) | WIPS bellek tüketiminin kök nedeni |
+| `MaxParallelism` varsayılanı | 10 | 2 | Her işçi artık yalnızca okuma değil, ağır dönüşüm de yapıyor |
+| `BatchSize` varsayılanı | 100 | 50 | Oturum yenileme noktaları daha sık |
+| `RequestTimeoutSeconds` | 100 | 300 | Büyük raporlarda mapping POST'u dakikalar sürebiliyor |
+| Oturum yenileme | Yalnızca 401'de (reaktif) | 401'de **+ her batch sonunda** logoff/logon | Uzun tek oturumda biriken durumdan kaçınma. Sahada "100'lük parçalarla çalıştırınca sorunsuz" gözlemine dayanıyor |
+| Dönüşüm fazı | Sıralı (tek tek) | Paralel (`MaxParallelism`) | Tarama ve dönüşüm aynı işçide yapılıyor |
+| Doküman başına istek | Tara: GET + PUT(kapat), sonra kopyala: POST + PUT, sonra GET/POST/PUT/PUT | GET + (eşleşirse) GET/POST + PUT kaydet + PUT kapat | Yedekleme ve "kapat-yeniden aç" turları kalktı |
+| Timeout olan POST | Tekrar gönderilir | Gönderilmez | Ağır işin iki kez yapılmasını önler |
+| Eşleme araması | `List.FirstOrDefault` (O(n)) | `Dictionary` (O(1)) | Büyük Excel listelerinde CPU tasarrufu |
+| Logger | Kilitsiz (satır kaybı) | `lock` | Doğruluk; paralellikte dosya çakışmaları |
+
+**Net etki:**
+- **Eşleşmeyen** dokümanların taranması `main`'e göre daha yavaştır (10 yerine 2 paralel). Varsayılanlarla bu kısım kabaca 5 kat uzar.
+- **Eşleşen** dokümanların uçtan uca süresi kısalır. Ayrı yedekleme turu ve doküman başına bir kopya oluşturma kalktı, dönüşüm artık paralel ve doküman yeniden açılmıyor.
+- En önemlisi: çalıştırma ~1 saat sonra WIPS belleği dolup **çökmüyor**. Toplam süre, çökme ve elle yeniden başlatma maliyetiyle kıyaslandığında belirgin şekilde daha iyidir.
+- Sunucu kapasitesi elveriyorsa `MaxParallelism` 3–4'e çıkarılarak tarama hızı geri kazanılabilir (WIPS bellek izlenerek).
+
+### 8.5 Bu dal için riskler ve öneriler
+
+1. **Yedekleme kaldırıldı.** Başarıyla kaydedilen bir dönüşüm artık kolayca geri alınamıyor (CMC sürüm geçmişi/LCM yedeği yoksa). Yarım dönüşümün kaydedilmemesi güçlü bir güvence, ancak "tamamen dönüştü ama raporlar yanlış sonuç veriyor" senaryosuna karşı koruma yok. Öneri: isteğe bağlı bir `CreateBackup` ayarı veya çalıştırmadan önce klasörün CMC/LCM ile yedeklenmesi.
+2. **Kayıt sırasında oturum düşerse yanlış "Converted" raporu (olası).** `ChangeDataSourceAsync` ile `SaveDocumentAsync` arasında oturum düşerse, `SaveDocumentAsync` 401 alır, re-logon yapar ve PUT'u **yeni oturumda** tekrarlar. Mapping değişiklikleri eski oturumdaydı. Yeni oturumda doküman muhtemelen dönüştürülmemiş haliyle açılıp kaydedilir, buna rağmen sonuç `Converted` olarak raporlanır. Tekrar çalıştırma dokümanı yine yakalar (hâlâ UNV kullandığı için), yani veri kaybı yok, ama rapor yanıltıcı olur. Öneri: dokümanın işlemi ortasında oturum yenilendiyse dokümanı baştan işlemek veya kayıttan sonra DP'leri tekrar okuyup doğrulamak.
+3. **Eşleşmeyen dokümanlar da açılıyor.** Data provider listesini okumak için her doküman WIPS'te açılıp kapatılıyor. Büyük depolarda zamanın çoğu dönüşmeyecek dokümanlara harcanıyor. Öneri (doğrulanması gerekir): CMS sorgusunda WebI'ların bağlı olduğu universe'leri veren `SI_UNIVERSE` özelliği ile önceden filtrelemek. Excel'deki UNV ID'leri bu değerlerle eşleşiyorsa, yalnızca aday dokümanlar açılır. Bu, tek başına en büyük hız kazanımı olabilir.
+4. **Batch arası oturum yenileme ile reaktif re-logon arasındaki ödünleşim.** `main`'deki P2 iyileştirmesi kısmen geri alınmış oldu. 50 dokümanda bir yapılan logoff/logon maliyeti düşük ama sıfır değil. Ayar (`RefreshSessionAfterEachBatch`) açılıp kapatılabildiği için sorun yok; sahada hangisinin gerektiği not edilmeli.
+5. **Re-logon sırasındaki diğer işçiler.** `ReLogonAsync` eski oturumu `logoff` ile kapatıyor. 401 durumunda bu oturum zaten ölü olduğundan pratikte sorun beklenmez. Yine de paralel işçinin açık dokümanının o oturumla birlikte kaybolacağı unutulmamalı (madde 2 ile aynı sınıf).
+6. **README'deki önkoşul** hâlâ ".NET 8.0 SDK" diyor; proje `net9.0` hedefliyor.
+
+### 8.6 Birleştirme önerisi
+
+Dal, `main`'in son commit'inden ayrıldığı için **çakışmasız (fast-forward) birleştirilebilir**. Özellikle `targetDatasourceId` düzeltmesi olmadan `main` bu sunucuda dönüşüm yapamadığından, dalın `main`'e alınması önerilir. Madde 2 ve 3 sonraki iterasyonda ele alınabilir.
+
+---
+
+## 9. `main` İçin Tespit Edilen Riskler ve Öneriler
+
+İnceleme sırasında `main` dalında fark edilen noktalar (öncelik sırasıyla). **✅** ile işaretlenenler `fix/per-document-processing` dalında çözülmüştür.
+
+
+
+1. ✅ **POST isteklerinde retry ve idempotency.** `SendWithTransientRetryAsync` POST'ları da tekrar deniyor. İlk istek sunucuya ulaşıp yanıt yolda kaybolursa, doküman kopyalama (`CopyDocumentAsync`) **çift yedek** oluşturabilir; mapping POST'u da iki kez uygulanabilir. Öneri: retry'ı GET/PUT ile sınırlamak veya POST için tekrar öncesi durum kontrolü yapmak.
+2. ✅ **Açık bırakılan oturumların süresi.** Eşleşen dokümanların oturumları tarama bitene kadar açık kalıyor. Tarama uzun sürerse (a) eşleşen doküman sayısı fazlaysa bağlantı limiti yine dolabilir, (b) WIPS idle timeout'u oturumu Faz 2'den önce kapatıp WSR 00400'ü geri getirebilir. Öneri: eşleşenlerin de oturumunu kapatıp Faz 1/2'de dokümanı yeniden açmak, ya da WSR 00400 alındığında dokümanı yeniden açıp tekrar denemek.
+3. ✅ **Faz 1 ve Faz 2 sıralı çalışıyor.** Tarama paralel olsa da yedekleme ve dönüşüm tek tek ilerliyor. Çok sayıda eşleşen dokümanda, düşük bir paralellikle (ör. 3–5) çalıştırmak süreyi belirgin şekilde kısaltabilir.
+4. ✅ **Kaydetme sıklığı.** `SaveDocumentAsync` her hedef grup için ayrı çağrılıyor; birden fazla hedef UNX'e giden dokümanlarda tek bir kayıt (tüm gruplar bittikten sonra) yeterli olabilir.
+5. ➖ **Yedek başarısızsa dönüşüm devam ediyor.** `Backup failed ... Proceeding with caution` loglanıp Faz 2'de doküman yine dönüştürülüyor. Güvenlik açısından yedeği alınamayan dokümanları atlamak tercih edilebilir. *(Dalda yedekleme tamamen kaldırıldı, bkz. §8.5/1.)*
+6. ✅ **Log dosyasına eşzamanlı yazma.** `ConsoleLogger` paralel görevlerden `File.AppendAllText` ile kilitsiz yazıyor; çakışmada hata sessizce yutulduğu için bazı log satırları dosyaya düşmeyebilir. Öneri: `lock` eklemek.
+7. ✅ **Raporlama metni.** Sonuç mesajındaki `matchCount` doküman değil **data provider** sayısıdır (`Program.cs:180`); mesaj yanıltıcı olabilir.
+8. ✅ **Dry-run modu yok.** Yalnızca tarama + eşleştirme raporu üretip hiçbir değişiklik yapmayan bir mod, prod öncesi doğrulama için faydalı olur.
 9. **Kimlik bilgileri.** `appsettings.json` içinde şifre düz metin (repoda şu an yer tutucu). Gerçek değerler için ortam değişkeni veya user-secrets kullanılması önerilir.
 10. **Test yok.** Eşleştirme/gruplama mantığı ve Excel okuma birim testleriyle güvence altına alınabilir.
 
 ---
 
-## 9. Sonuç
+## 10. Sonuç
 
 Kısa bir sürede (4 gün, 8 commit) araç, çalışan bir prototipten gerçek bir SAP BO ortamında **saatler süren, binlerce dokümanlık** çalıştırmaları tamamlayabilen bir hale getirildi. Bunu sağlayan ana adımlar:
 
@@ -274,4 +386,10 @@ Kısa bir sürede (4 gün, 8 commit) araç, çalışan bir prototipten gerçek b
 - **Dayanıklılık:** reaktif ve thread-safe re-logon, sonsuz döngü düzeltmesi, bağlantı havuzu yenileme, geçici hata retry'ları.
 - **Performans:** paralel tarama, gereksiz logon'ların kaldırılması, daha büyük sayfalar, klasör kapsamlama ve yapılandırılabilir ayarlar.
 
-§8'deki öneriler, özellikle POST retry idempotency'si ve açık bırakılan oturumların ömrü, bir sonraki iterasyonun konusu olabilir.
+Ekim ayında `fix/per-document-processing` dalıyla akış doküman bazlı işlemeye geçirildi. Bu dal:
+- uzun çalıştırmalarda WIPS bellek tükenmesini ve WSR 00400'ü yapısal olarak çözdü,
+- `targetDatasourceId` parametre hatasını giderdi,
+- ilk incelemedeki risklerin çoğunu kapattı,
+- DryRun ve CSV raporu ile operasyonu kolaylaştırdı.
+
+Bir sonraki iterasyon için öne çıkanlar: dalın `main`'e alınması, CMS sorgusuyla önceden filtreleme (§8.5/3) ve işlem ortasında oturum düşmesinin doğru raporlanması (§8.5/2).
