@@ -406,6 +406,24 @@ Uygulama kodundaki iyileştirmelerin yanında SAP BO sunucusunun ayarları da ç
 8. **Ayrı bir servis hesabı kullanmak.** Örnek yapılandırmada `Administrator` hesabı görünüyor. Geçiş için yalnızca hedef klasörlerde düzenleme ve hedef UNX'lerde kullanım yetkisi olan ayrı bir hesap açılmalı. Bu hem yetki riskini azaltır hem de CMC'deki oturum listesinde ve audit kayıtlarında aracın yaptığı işlemleri ayırt etmeyi kolaylaştırır. Şifre `appsettings.json` yerine ortam değişkeninde tutulmalı (§9, madde 9).
 9. **Auditing ile doğrulama.** Auditing açıksa dönüşüm sonrası, değiştirilen dokümanların kayıt (save/modify) olayları aracın CSV raporuyla karşılaştırılabilir. Bu karşılaştırma, §8.5/2'deki olası yanlış "Converted" durumlarını yakalamanın sunucu tarafındaki yoludur.
 
+### 10.3 CMC performans ayarları
+
+Bu araçta yükün büyük kısmını üç bileşen taşır: **WIPS** dokümanları açıp dönüştürür, **APS** içindeki DSL Bridge servisi UNX'i işler, **WACS** ise REST isteklerini karşılar (port 6405). Aşağıdaki maddeler beklenen etkiye göre sıralıdır. Değerler sunucunun belleğine göre belirlenmeli; her değişiklik önce `SourceFolderId` ile seçilmiş bir pilot klasörde denenmelidir. Varsayılan değerler ve servis adları sürüme ve kuruluma göre değişebilir, bu yüzden CMC'deki gerçek ayarlarla karşılaştırılmalıdır.
+
+1. **Trace seviyelerini düşürmek.** WIPS, APS ve WACS için *Trace Log Service → Log level* ayarının `Unspecified` ya da `Low` olduğu kontrol edilmeli. Daha önce bir hata için açılıp unutulan `High` trace, çok sayıda isteğin geldiği bir çalıştırmayı belirgin şekilde yavaşlatır ve diski doldurur. En ucuz ve en sık gözden kaçan ayar budur.
+2. **DSL Bridge Service'i ayrı bir APS'e almak.** UNX işlemlerini APS içindeki *DSL Bridge Service* yürütür. Varsayılan kurulumda bu servis diğer pek çok servisle aynı APS'i, yani aynı JVM belleğini paylaşır. CMC'deki *System Configuration Wizard* ya da elle yapılacak bir bölme ile DSL Bridge'i kendi APS'ine taşıyıp *Command Line Parameters* içindeki `-Xmx` değerini artırmak, mapping işleminin hızına doğrudan etki eder. Dönüşümde en büyük kazanç muhtemelen bu adımdadır.
+3. **WACS belleği.** REST istekleri WACS üzerinden geçer. Paralellik artırılacaksa WACS'in `-Xmx` değeri ve CMC'deki bellek kullanımı kontrol edilmeli. Bu, mapping POST'larının uzun sürdüğü anlarda WACS'in tıkanmamasını sağlar.
+4. **WIPS kapasitesi.**
+   - **Maximum Documents per User:** Araç tek bir hesapla çalıştığı için `MaxParallelism` artırılmadan önce bu limite bakılmalı. Varsayılan değer düşüktür. Limit aşılırsa paralel istekler hata alır.
+   - **Ek WIPS örneği:** Sunucuda boş CPU ve bellek varsa ikinci bir WIPS eklenebilir. İstekler WIPS'ler arasında dağıtılır ve `MaxParallelism` güvenle artırılabilir. Bu durumda §10.1'deki timeout ayarı yeni WIPS'te de aynı olmalıdır.
+   - **Universe Cache Maximum Size:** Dönüşüm sırasında aynı hedef UNX'ler tekrar tekrar yüklenir. Excel'deki farklı hedef UNX sayısı bu cache'ten büyükse cache boyutunu artırmak, universe'lerin tekrar tekrar yüklenmesini önler.
+5. **Bellek eşikleri.** WIPS'te *Enable Memory Analysis* açık olmalı. *Memory Lower/Upper/Maximum Threshold* değerleri sunucunun fiziksel belleğine göre ayarlanmalı. Eşikler bellekten çok düşükse WIPS kaynak varken istek reddeder; çok yüksekse işletim sistemi swap'e düşer.
+6. **Çalıştırma sırasında rakip yükü azaltmak.** Dönüşüm penceresinde ağır zamanlanmış raporlar ertelenebilir ya da ilgili Adaptive Job Server geçici olarak durdurulabilir. Böylece WIPS kapasitesi geçişe kalır.
+7. **Temiz başlangıç.** Büyük bir çalıştırmadan hemen önce WIPS'i yeniden başlatmak, belleği sıfırdan başlatır ve önceki oturumlardan kalan dokümanları temizler. Bu işlem o sırada açık olan kullanıcı oturumlarını da düşürür.
+8. **CMS tarafı (ikincil).** `cmsquery` ve doküman açma işlemleri CMS'i de kullanır. Paralellik ciddi şekilde artırılırsa CMS'in *System Database Connections Requested* değeri ve CMS veritabanının yanıt süresi izlenmeli. 2–4 paralellikte burada darboğaz beklenmez.
+
+**Uygulama sırası:** 1, 7 ve 6 risksizdir ve hemen yapılabilir. 2 ve 3 JVM ayarı ve servis yeniden başlatma gerektirdiği için bakım penceresinde yapılmalıdır. 4 ve 5, bir pilot çalıştırmada Metrics ekranından ölçüm alındıktan sonra uygulanmalıdır.
+
 ---
 
 ## 11. Sonuç
