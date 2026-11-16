@@ -3,7 +3,7 @@
 > Kapsam: `main` dalındaki 8 commit (28–31 Ağustos 2026), `fix/per-document-processing` dalındaki 2 commit (22 Ekim 2026) ve her iki dalın kaynak kodunun incelenmesi.
 > Hazırlanma tarihi: 12 Kasım 2026
 >
-> **Not:** §2–§7 `main` dalını anlatır. `fix/per-document-processing` dalı akışı kökten değiştirir ve **§8**'de ayrıca ele alınmıştır. Bu dal henüz `main`'e birleştirilmemiştir.
+> **Not:** §2–§7 `main` dalını anlatır. `fix/per-document-processing` dalı akışı kökten değiştirir ve **§8**'de ayrıca ele alınmıştır. Bu dal henüz `main`'e birleştirilmemiştir. Sunucu (CMC/WIPS) tarafındaki değişiklik ve öneriler **§10**'dadır.
 
 ---
 
@@ -376,7 +376,39 @@ Dal, `main`'in son commit'inden ayrıldığı için **çakışmasız (fast-forwa
 
 ---
 
-## 10. Sonuç
+## 10. Sunucu Tarafı: Yapılan Değişiklik ve Öneriler
+
+Uygulama kodundaki iyileştirmelerin yanında SAP BO sunucusunun ayarları da çalıştırmaların kararlılığını doğrudan etkiler. Bu bölüm sunucuda yapılan değişikliği ve sonraki çalıştırmalar için sunucu tarafı önerileri içerir.
+
+### 10.1 Yapılan değişiklik: Açık doküman timeout'unun düşürülmesi
+
+| | |
+|---|---|
+| **Ayar** | WebI Processing Server'da açık kalan bir dokümanın kapatılmadan önce bekletildiği süre (CMC → Servers → Web Intelligence Processing Server → Properties → *Idle Document Timeout*) |
+| **Değişiklik** | Çok yüksek olan değer düşürüldü |
+| **Eski / yeni değer** | *Kayıt altına alınmadı, doldurulmalı* |
+
+**Neden gerekliydi:** Araç bir dokümanı kapatamadığında, örneğin kapatma çağrısı başarısız olduğunda, çalıştırma çöktüğünde ya da oturum düştüğünde, doküman WIPS belleğinde bu süre boyunca açık kalır. Süre yüksekken bu "sahipsiz" dokümanlar birikiyor ve §8.1'deki bellek tükenmesini hızlandırıyordu. Süre düşürülünce sunucu bu dokümanları kendisi daha erken serbest bırakır. Kod da bu davranışa güvenir: kapatılamayan dokümanlar için loglanan uyarı, sunucunun bunları Idle Document Timeout sonunda serbest bırakacağını belirtir. Kısmen dönüştürülmüş ve kaydedilmemiş değişiklikler de bu süre sonunda **kaydedilmeden** atılır.
+
+**Dikkat — `main` ile uyumsuzluk:** `main` dalındaki akış, eşleşen dokümanları taramadan Faz 2'ye kadar **bilerek açık bırakır** (§5.8). Timeout bu bekleme süresinden kısaysa doküman Faz 2'den önce kapanır ve WSR 00400 geri gelir (bkz. §9, madde 2). `fix/per-document-processing` dalında her doküman açıldığı anda işlenip kapatıldığı için düşük timeout sorun yaratmaz. **Düşük timeout ile yalnızca bu dal çalıştırılmalıdır.** Bu da dalın `main`'e alınması için ek bir gerekçedir (§8.6).
+
+### 10.2 Öneriler
+
+Öncelik sırasıyla:
+
+1. **Değişikliği kayıt altına almak.** Eski ve yeni değer, değişiklik tarihi ve ayarın değiştirildiği WIPS örnekleri not edilmeli. Bu ayar her WIPS için ayrı tutulur; birden fazla WIPS varsa hepsinde aynı olmalıdır, aksi halde davranış isteğin düştüğü sunucuya göre değişir. Ayrıca geçiş bittikten sonra değerin eski haline dönüp dönmeyeceğine karar verilmeli; bu ayar kullanıcıların BI Launch Pad'deki açık raporlarını da etkiler.
+2. **Çalıştırmadan önce sunucu tarafında yedek.** Dalda araç içi yedekleme kaldırıldı (§8.5/1). Bu yüzden hedef klasör çalıştırmadan önce LCM (Promotion Management) ile veya CMC üzerinden yedeklenmeli. Geri dönüş planının tek güvencesi budur.
+3. **Ara cihazların idle timeout'unu doğrulamak.** `1841fcd`'deki timeout'lar, sunucuyla araç arasındaki bir cihazın (firewall, load balancer, Web Dispatcher) bağlantıları sessizce kesmesinden kaynaklanıyordu. Dalda `RequestTimeoutSeconds` 300 sn'ye çıkarıldı, çünkü büyük raporlarda mapping POST'u dakikalarca yanıtsız sürebilir. Ağ ekibiyle bu cihazların idle timeout değerlerinin **300 sn'nin üzerinde** olduğu teyit edilmeli. Aksi halde uzun POST'lar yarıda kesilir; araç bunları idempotent olmadıkları için tekrar göndermez ve doküman `Error` olarak raporlanır.
+4. **WIPS bellek eşiklerini çalıştırma sırasında izlemek.** CMC → Servers → WIPS → *Metrics* ekranında açık doküman sayısı ve bellek kullanımı izlenmeli. Gerekirse BI Platform Monitoring'de WIPS belleği için bir watch tanımlanmalı. Bellek, *Memory Maximum Threshold* değerine yaklaşıyorsa WIPS yeni istekleri reddetmeye başlar. Bu durumda önce `MaxParallelism` düşürülmeli; eşiklerin kendisi ancak sunucunun fiziksel belleği elveriyorsa artırılmalı.
+5. **Paralelliği sunucu ölçümüne göre artırmak.** WIPS belleği çalıştırma boyunca rahat kalıyorsa `MaxParallelism` 2'den 3–4'e çıkarılabilir (§8.4). Bu kademeli yapılmalı ve her artıştan sonra 4. maddedeki metrikler kontrol edilmeli. Dalda aynı anda en fazla `MaxParallelism` doküman açık kaldığından WIPS *Maximum Connections* ayarına dokunmak gerekmiyor. RWI 00239 yeniden görülürse önce önceki çalıştırmalardan kalan oturumlardan şüphelenilmeli.
+6. **Çalıştırmayı düşük yüklü saatlerde yapmak.** Dönüşüm WIPS'te ağır iştir ve aynı WIPS'leri son kullanıcılar ile zamanlanmış raporlar da kullanır. Çalıştırma mesai dışına ve zamanlanmış rapor yoğunluğunun düşük olduğu saatlere planlanmalı.
+7. **Çöken çalıştırmadan sonra temiz başlangıç.** Çöken bir çalıştırmanın açık bıraktığı dokümanlar timeout'a kadar bellekte kalır. Yeni çalıştırmadan önce ya timeout süresi kadar beklenmeli ya da WIPS CMC'den yeniden başlatılmalı. Yeniden başlatma bu sunucudaki kullanıcı oturumlarını da düşürür.
+8. **Ayrı bir servis hesabı kullanmak.** Örnek yapılandırmada `Administrator` hesabı görünüyor. Geçiş için yalnızca hedef klasörlerde düzenleme ve hedef UNX'lerde kullanım yetkisi olan ayrı bir hesap açılmalı. Bu hem yetki riskini azaltır hem de CMC'deki oturum listesinde ve audit kayıtlarında aracın yaptığı işlemleri ayırt etmeyi kolaylaştırır. Şifre `appsettings.json` yerine ortam değişkeninde tutulmalı (§9, madde 9).
+9. **Auditing ile doğrulama.** Auditing açıksa dönüşüm sonrası, değiştirilen dokümanların kayıt (save/modify) olayları aracın CSV raporuyla karşılaştırılabilir. Bu karşılaştırma, §8.5/2'deki olası yanlış "Converted" durumlarını yakalamanın sunucu tarafındaki yoludur.
+
+---
+
+## 11. Sonuç
 
 Kısa bir sürede (4 gün, 8 commit) araç, çalışan bir prototipten gerçek bir SAP BO ortamında **saatler süren, binlerce dokümanlık** çalıştırmaları tamamlayabilen bir hale getirildi. Bunu sağlayan ana adımlar:
 
@@ -393,3 +425,5 @@ Ekim ayında `fix/per-document-processing` dalıyla akış doküman bazlı işle
 - DryRun ve CSV raporu ile operasyonu kolaylaştırdı.
 
 Bir sonraki iterasyon için öne çıkanlar: dalın `main`'e alınması, CMS sorgusuyla önceden filtreleme (§8.5/3) ve işlem ortasında oturum düşmesinin doğru raporlanması (§8.5/2).
+
+Sunucu tarafında WIPS'in açık doküman timeout'u düşürüldü. Bu ayar dal ile uyumludur ama `main` ile birlikte kullanılmamalıdır (§10.1). Çalıştırmadan önce yapılacaklar arasında sunucu tarafı yedek ve ara cihazların timeout değerlerinin doğrulanması öne çıkıyor (§10.2).
