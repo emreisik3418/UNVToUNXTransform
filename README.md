@@ -7,7 +7,7 @@ This console application assists in migrating SAP BusinessObjects data sources f
 The tool performs the following steps:
 1.  **Reads** the Excel mapping file (`DataSourceMapping.xlsx`) with "Source UNV ID" -> "Target UNX ID" pairs.
 2.  **Authenticates** with the SAP BO 4.3 RESTful API.
-3.  **Lists** the Web Intelligence documents (optionally only under `SourceFolderId`).
+3.  **Lists** the Web Intelligence documents (optionally only under `SourceFolderId` / `SourceFolderIds`).
 4.  **Processes each document on its own**: open -> read data providers -> if a data provider uses a mapped UNV, apply the mapping plan -> save -> close.
     If any data provider of a document cannot be converted, the document is closed without saving (state `Unused`) so no half-converted report is saved. Documents are always closed with state `Unused`.
 5.  **Writes a report** (`MigrationReport_<timestamp>.csv` in `OutputDirectory`) listing converted, failed and unreadable documents.
@@ -56,7 +56,9 @@ Re-running the tool is safe: documents that were already converted no longer use
    ```
    Set `"DryRun": true` in the `Application` section to only analyse the documents and get the report of what would be converted, without changing anything.
 
-   `SourceFolderId` is the folder's `SI_ID` (find it in the CMC, or via the folder's URL/properties). It's translated into an `SI_ANCESTOR = <id>` condition in the CMS query, which matches documents anywhere under that folder, not just direct children. Leave it `null` to scan the whole repository.
+   `SourceFolderId` is the folder's `SI_ID` (find it in the CMC, or via the folder's URL/properties). It's translated into an `SI_ANCESTOR = <id>` condition in the CMS query, which matches documents anywhere under that folder, not just direct children.
+
+   To scan several folders in one run, list them in `SourceFolderIds`, e.g. `"SourceFolderIds": [ 12345, 67890 ]`. Both settings can be used together; a document found under more than one of the folders is processed once. The log shows the number of documents per folder. If neither setting has a value, the whole repository is scanned.
 
 2. **Prepare Mapping File**:
    Ensure a file named `DataSourceMapping.xlsx` is present in the application directory (or configured output directory).

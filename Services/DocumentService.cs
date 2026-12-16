@@ -49,13 +49,57 @@ public class DocumentService : IDocumentService
     {
         _logger.LogInformation("Fetching list of WebI documents using CMS Query...");
 
+        var folderIds = _appConfig.GetSourceFolderIds();
+        if (folderIds.Count == 0)
+        {
+            _logger.LogWarning("No SourceFolderId / SourceFolderIds configured: scanning the WHOLE repository.");
+            var all = await QueryWebiDocumentsAsync(null);
+            _logger.LogInformation($"Found {all.Count} WebI documents.");
+            return all;
+        }
+
+        // One query per folder, so a wrong folder ID shows up in the log as a
+        // folder with 0 documents. Folders may be nested in each other; every
+        // document is still processed only once.
+        var entries = new List<CmsEntry>();
+        var seenIds = new HashSet<int>();
+        foreach (int folderId in folderIds)
+        {
+            var folderEntries = await QueryWebiDocumentsAsync(folderId);
+            int added = 0;
+            foreach (var entry in folderEntries)
+            {
+                if (seenIds.Add(entry.GetId()))
+                {
+                    entries.Add(entry);
+                    added++;
+                }
+            }
+
+            if (folderEntries.Count == 0)
+            {
+                _logger.LogWarning($"Folder SI_ID={folderId}: no WebI documents found. Check the folder ID and the account's rights.");
+            }
+            else
+            {
+                int duplicates = folderEntries.Count - added;
+                string note = duplicates > 0 ? $" ({duplicates} already listed from another folder)" : string.Empty;
+                _logger.LogInformation($"Folder SI_ID={folderId} (and its subfolders): {folderEntries.Count} WebI documents{note}.");
+            }
+        }
+
+        _logger.LogInformation($"Found {entries.Count} WebI documents in {folderIds.Count} folder(s).");
+        return entries;
+    }
+
+    private async Task<List<CmsEntry>> QueryWebiDocumentsAsync(int? folderId)
+    {
         // SI_INSTANCE = 0: the document itself, not scheduled instances.
         // SI_ANCESTOR: restricts the scan to a folder and everything below it.
         string queryText = "SELECT SI_ID, SI_NAME, SI_CUID FROM CI_INFOOBJECTS WHERE SI_KIND = 'Webi' AND SI_INSTANCE = 0";
-        if (_appConfig.SourceFolderId.HasValue)
+        if (folderId.HasValue)
         {
-            queryText += $" AND SI_ANCESTOR = {_appConfig.SourceFolderId.Value}";
-            _logger.LogInformation($"Restricting scan to CMS folder SI_ID={_appConfig.SourceFolderId.Value} (and its subfolders).");
+            queryText += $" AND SI_ANCESTOR = {folderId.Value}";
         }
 
         var cmsQuery = new CmsQueryRequest { Query = queryText };
@@ -87,7 +131,6 @@ public class DocumentService : IDocumentService
             page++;
         }
 
-        _logger.LogInformation($"Found {entries.Count} WebI documents.");
         return entries;
     }
 
