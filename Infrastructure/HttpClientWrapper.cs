@@ -3,7 +3,7 @@ using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Text.Json;
 
-namespace UNVToUNXTransform.Infrastructure;
+namespace UNVToUNXMigration.Infrastructure;
 
 public class HttpClientWrapper : IHttpClientWrapper
 {

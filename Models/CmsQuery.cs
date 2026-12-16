@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace UNVToUNXTransform.Models;
+namespace UNVToUNXMigration.Models;
 
 public class CmsQueryRequest
 {

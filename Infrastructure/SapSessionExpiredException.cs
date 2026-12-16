@@ -1,4 +1,4 @@
-namespace UNVToUNXTransform.Infrastructure;
+namespace UNVToUNXMigration.Infrastructure;
 
 /// <summary>
 /// Thrown when the SAP BO RESTful WS returns HTTP 401/403, indicating the

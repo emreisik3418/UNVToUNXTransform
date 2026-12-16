@@ -1,11 +1,11 @@
 ﻿using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using UNVToUNXTransform.Configuration;
-using UNVToUNXTransform.Infrastructure;
-using UNVToUNXTransform.Services;
+using UNVToUNXMigration.Configuration;
+using UNVToUNXMigration.Infrastructure;
+using UNVToUNXMigration.Services;
 
-namespace UNVToUNXTransform;
+namespace UNVToUNXMigration;
 
 class Program
 {

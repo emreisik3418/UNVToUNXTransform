@@ -1,4 +1,4 @@
-namespace UNVToUNXTransform.Infrastructure;
+namespace UNVToUNXMigration.Infrastructure;
 
 /// <summary>
 /// Holds the current SAP BO logon token. Registered as a singleton so every

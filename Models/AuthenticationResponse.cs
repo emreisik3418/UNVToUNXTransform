@@ -1,4 +1,4 @@
-namespace UNVToUNXTransform.Models;
+namespace UNVToUNXMigration.Models;
 
 public class AuthenticationResponse
 {

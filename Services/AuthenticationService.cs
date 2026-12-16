@@ -1,9 +1,9 @@
 using Microsoft.Extensions.Options;
-using UNVToUNXTransform.Configuration;
-using UNVToUNXTransform.Infrastructure;
-using UNVToUNXTransform.Models;
+using UNVToUNXMigration.Configuration;
+using UNVToUNXMigration.Infrastructure;
+using UNVToUNXMigration.Models;
 
-namespace UNVToUNXTransform.Services;
+namespace UNVToUNXMigration.Services;
 
 public class AuthenticationService : IAuthenticationService
 {

@@ -1,4 +1,4 @@
-namespace UNVToUNXTransform.Services;
+namespace UNVToUNXMigration.Services;
 
 public interface IAuthenticationService
 {

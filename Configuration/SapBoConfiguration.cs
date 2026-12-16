@@ -1,4 +1,4 @@
-namespace UNVToUNXTransform.Configuration;
+namespace UNVToUNXMigration.Configuration;
 
 public class SapBoConfiguration
 {

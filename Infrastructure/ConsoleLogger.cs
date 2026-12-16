@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Options;
-using UNVToUNXTransform.Configuration;
+using UNVToUNXMigration.Configuration;
 
-namespace UNVToUNXTransform.Infrastructure;
+namespace UNVToUNXMigration.Infrastructure;
 
 public class ConsoleLogger : ILogger
 {
