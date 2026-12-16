@@ -102,6 +102,20 @@ public class HttpClientWrapper : IHttpClientWrapper
         throw new InvalidOperationException("Unreachable.");
     }
 
+    /// <summary>
+    /// One log line with everything needed to trace a failed call: the numeric
+    /// HTTP status, the path (it contains the document ID) and the response
+    /// body, stating explicitly when the server sent none. Request headers are
+    /// deliberately left out because they contain the logon token.
+    /// </summary>
+    private static string DescribeError(HttpResponseMessage response, string verb, string errorContent)
+    {
+        var path = response.RequestMessage?.RequestUri?.PathAndQuery ?? "(unknown path)";
+        var contentType = response.Content.Headers.ContentType?.ToString() ?? "none";
+        var body = string.IsNullOrWhiteSpace(errorContent) ? "(empty response body)" : errorContent;
+        return $"API {verb} Error: HTTP {(int)response.StatusCode} {response.ReasonPhrase} | {path} | Content-Type: {contentType} | {body}";
+    }
+
     private async Task<T?> ReadResponseAsync<T>(HttpResponseMessage response, string verb)
     {
         using (response)
@@ -109,7 +123,7 @@ public class HttpClientWrapper : IHttpClientWrapper
             if (!response.IsSuccessStatusCode)
             {
                 var errorContent = await response.Content.ReadAsStringAsync();
-                _logger.LogError($"API {verb} Error: {response.StatusCode} - {errorContent}");
+                _logger.LogError(DescribeError(response, verb, errorContent));
                 ThrowIfSessionExpired(response, errorContent);
                 return default;
             }
@@ -194,7 +208,7 @@ public class HttpClientWrapper : IHttpClientWrapper
             }
 
             var errorContent = await response.Content.ReadAsStringAsync();
-            _logger.LogError($"API Put Error ({requestUri}): {response.StatusCode} - {errorContent}");
+            _logger.LogError(DescribeError(response, "Put", errorContent));
             ThrowIfSessionExpired(response, errorContent);
             return false;
         }

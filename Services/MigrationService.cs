@@ -27,6 +27,8 @@ public class MigrationService : IMigrationService
     private readonly ApplicationConfiguration _appConfig;
 
     private int _closeFailures;
+    private int _startedCount;
+    private int _totalCount;
 
     public MigrationService(IDocumentService docService, IAuthenticationService authService, ILogger logger,
         IOptions<SapBoConfiguration> config, IOptions<ApplicationConfiguration> appConfig)
@@ -66,6 +68,8 @@ public class MigrationService : IMigrationService
 
         var results = new ConcurrentBag<DocumentResult>();
         _closeFailures = 0;
+        _startedCount = 0;
+        _totalCount = entries.Count;
 
         for (int b = 0; b < totalBatches; b++)
         {
@@ -139,6 +143,11 @@ public class MigrationService : IMigrationService
         var result = new DocumentResult { DocumentId = docId, DocumentName = entry.SiName ?? string.Empty };
         bool hasUnsavedChanges = false;
 
+        // Logged before the first request, so that if the run stops the last
+        // such line without a follow-up names the report it stopped on.
+        int number = Interlocked.Increment(ref _startedCount);
+        _logger.LogInformation($"[{number}/{_totalCount}] Reading document '{result.DocumentName}' (ID: {docId})...");
+
         try
         {
             var dataProviders = await _docService.GetDataProvidersAsync(docId);
@@ -146,6 +155,7 @@ public class MigrationService : IMigrationService
             {
                 result.Status = DocumentStatus.Error;
                 result.Details = "Data providers could not be read.";
+                _logger.LogError($"SKIPPED: Document '{result.DocumentName}' (ID: {docId}) - data providers could not be read (see the API Get Error containing /documents/{docId}/ above).");
                 return result;
             }
 
