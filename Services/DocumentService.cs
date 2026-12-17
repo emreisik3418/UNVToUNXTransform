@@ -247,12 +247,15 @@ public class DocumentService : IDocumentService
         // "Argument targetDatasourceId must not be null".
         string dpIdsEncoded = string.Join(",", dataProviderIds.Select(Uri.EscapeDataString));
         string targetUnxIdEncoded = Uri.EscapeDataString(targetUnxId);
-        string getUrl = $"raylight/v1/documents/{docId}/dataproviders/mappings?originDataProviderIds={dpIdsEncoded}&targetDatasourceId={targetUnxIdEncoded}";
+        // SAP documents the same two parameters for GET and POST. Without them the
+        // POST fails for some documents with WSR 00100 "Argument
+        // targetDatasourceId must not be null", although the GET succeeded.
+        string mappingUrl = $"raylight/v1/documents/{docId}/dataproviders/mappings?originDataProviderIds={dpIdsEncoded}&targetDatasourceId={targetUnxIdEncoded}";
 
         _logger.LogInformation($"Fetching mapping plan for Doc {docId}, DPs [{dpIdsStr}] -> Target {targetUnxId}...");
 
         // 1. GET the mapping plan proposed by the server
-        var mappingNode = await _httpClient.GetFromJsonAsync<System.Text.Json.Nodes.JsonNode>(getUrl);
+        var mappingNode = await _httpClient.GetFromJsonAsync<System.Text.Json.Nodes.JsonNode>(mappingUrl);
         if (mappingNode == null)
         {
             _logger.LogError($"Failed to fetch mapping plan for Document {docId}.");
@@ -262,7 +265,7 @@ public class DocumentService : IDocumentService
         // 2. POST the same plan back to apply it
         _logger.LogInformation($"Applying mapping plan for Document {docId}...");
         var responseNode = await _httpClient.PostCustomContentAsync<System.Text.Json.Nodes.JsonNode>(
-            $"raylight/v1/documents/{docId}/dataproviders/mappings", mappingNode.ToJsonString());
+            mappingUrl, mappingNode.ToJsonString());
 
         if (responseNode != null)
         {
@@ -277,6 +280,8 @@ public class DocumentService : IDocumentService
             return true;
         }
 
+        string plan = mappingNode.ToJsonString();
+        _logger.LogWarning($"Mapping plan rejected for Document {docId} DPs [{dpIdsStr}] ({plan.Length} characters): {(plan.Length > 1500 ? plan.Substring(0, 1500) + "..." : plan)}");
         return false;
     }
 

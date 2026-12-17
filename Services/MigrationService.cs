@@ -363,7 +363,7 @@ public class MigrationService : IMigrationService
 
             foreach (var dp in matched)
             {
-                _logger.LogSuccess($"MATCH: Document '{result.DocumentName}' (ID: {docId}) DataProvider '{dp.Name}' uses Source UNV '{dp.DataSourceId}' -> Target UNX '{lookup[dp.DataSourceId]}'.");
+                _logger.LogInformation($"MATCH: Document '{result.DocumentName}' (ID: {docId}) DataProvider '{dp.Name}' uses Source UNV '{dp.DataSourceId}' -> Target UNX '{lookup[dp.DataSourceId]}'.");
             }
 
             if (_appConfig.DryRun)
