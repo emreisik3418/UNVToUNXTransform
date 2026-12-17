@@ -50,7 +50,16 @@ public class ApplicationConfiguration
 
     /// <summary>
     /// When true, documents are only analysed and the matches are reported;
-    /// nothing is converted or saved. Use it to check the mapping file first.
+    /// nothing is converted or saved. Use it to check the mapping file first,
+    /// and again after a migration to see which documents really moved to the
+    /// UNX (AlreadyConverted) and which still use the UNV (WouldConvert).
     /// </summary>
     public bool DryRun { get; set; }
+
+    /// <summary>
+    /// When true, a real run reads every saved document again in a new session
+    /// and reports those still on the UNV as NotPersisted. Off by default: a
+    /// DryRun after the migration gives the same answer.
+    /// </summary>
+    public bool VerifyAfterSave { get; set; }
 }

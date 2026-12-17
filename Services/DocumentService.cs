@@ -92,6 +92,29 @@ public class DocumentService : IDocumentService
         return entries;
     }
 
+    public async Task<Dictionary<string, string>> GetUniverseIdsByCuidAsync(IReadOnlyCollection<string> cuids)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        // A quote never occurs in a CUID; skipping it keeps the query well-formed.
+        foreach (var chunk in cuids.Where(c => !c.Contains('\'')).Distinct().Chunk(50))
+        {
+            var query = new CmsQueryRequest
+            {
+                Query = $"SELECT SI_ID, SI_NAME, SI_CUID FROM CI_APPOBJECTS WHERE SI_CUID IN ({string.Join(",", chunk.Select(c => $"'{c}'"))})"
+            };
+            var response = await ExecuteWithSessionRetryAsync(() =>
+                _httpClient.PostAsJsonAsync<CmsQueryResponse>("v1/cmsquery?page=1&pagesize=200", query));
+            foreach (var entry in response?.Entries ?? new List<CmsEntry>())
+            {
+                if (!string.IsNullOrEmpty(entry.SiCuid))
+                {
+                    result[entry.SiCuid] = entry.GetId().ToString();
+                }
+            }
+        }
+        return result;
+    }
+
     private async Task<List<CmsEntry>> QueryWebiDocumentsAsync(int? folderId)
     {
         // SI_INSTANCE = 0: the document itself, not scheduled instances.

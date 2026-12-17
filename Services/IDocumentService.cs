@@ -11,6 +11,12 @@ public interface IDocumentService
     Task<List<CmsEntry>> ListWebiDocumentsAsync();
 
     /// <summary>
+    /// Looks up the SI_ID of universes by CUID. Documents report their source as
+    /// an SI_ID, while the Excel file may list targets by CUID.
+    /// </summary>
+    Task<Dictionary<string, string>> GetUniverseIdsByCuidAsync(IReadOnlyCollection<string> cuids);
+
+    /// <summary>
     /// Reads a document's data providers. NOTE: this opens the document in a
     /// WebI Processing Server session - the caller must call
     /// <see cref="CloseDocumentAsync"/> once it is done with the document.

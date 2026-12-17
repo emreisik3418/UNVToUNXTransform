@@ -30,6 +30,9 @@ public class MigrationService : IMigrationService
     private int _startedCount;
     private int _totalCount;
 
+    // DryRun only: IDs of the target universes, to recognise converted documents.
+    private HashSet<string> _targetIds = new(StringComparer.Ordinal);
+
     public MigrationService(IDocumentService docService, IAuthenticationService authService, ILogger logger,
         IOptions<SapBoConfiguration> config, IOptions<ApplicationConfiguration> appConfig)
     {
@@ -63,6 +66,7 @@ public class MigrationService : IMigrationService
         if (_appConfig.DryRun)
         {
             _logger.LogWarning("DRY RUN: documents will only be analysed, nothing will be changed or saved.");
+            _targetIds = await ResolveTargetIdsAsync(lookup.Values.Distinct().ToList());
         }
         _logger.LogInformation($"Processing {entries.Count} documents in {totalBatches} batch(es) of {batchSize}, {maxParallelism} in parallel.");
 
@@ -109,6 +113,31 @@ public class MigrationService : IMigrationService
         }
 
         WriteSummary(results.ToList());
+    }
+
+    private async Task<HashSet<string>> ResolveTargetIdsAsync(List<string> targets)
+    {
+        var ids = new HashSet<string>(targets, StringComparer.Ordinal);
+        var cuids = targets.Where(t => !int.TryParse(t, out _)).ToList();
+        if (cuids.Count == 0)
+        {
+            return ids;
+        }
+        try
+        {
+            var found = await _docService.GetUniverseIdsByCuidAsync(cuids);
+            ids.UnionWith(found.Values);
+            var missing = cuids.Where(c => !found.ContainsKey(c)).ToList();
+            if (missing.Count > 0)
+            {
+                _logger.LogWarning($"{missing.Count} Target UNX ID(s) from the Excel file were not found in the CMS: {string.Join(", ", missing.Take(10))}{(missing.Count > 10 ? ", ..." : "")}. Documents already using them are counted as 'Other source'.");
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning($"Target universes could not be looked up, already converted documents may be counted as 'Other source': {ex.Message}");
+        }
+        return ids;
     }
 
     private static async Task ForEachParallelAsync<T>(IEnumerable<T> items, int maxParallelism, Func<T, Task> action)
@@ -241,6 +270,22 @@ public class MigrationService : IMigrationService
                 .Where(dp => dp.DataSourceId != null && lookup.ContainsKey(dp.DataSourceId))
                 .ToList();
 
+            var converted = _appConfig.DryRun
+                ? dataProviders.Where(dp => dp.DataSourceId != null && !matched.Contains(dp) && _targetIds.Contains(dp.DataSourceId)).ToList()
+                : new List<DataProvider>();
+
+            if (matched.Count == 0 && converted.Count > 0)
+            {
+                result.Status = DocumentStatus.AlreadyConverted;
+                result.Details = $"{converted.Count} data provider(s) on UNX: {string.Join(", ", converted.Select(dp => $"{dp.Name} [source {dp.DataSourceId}]"))}";
+                int other = dataProviders.Count - converted.Count;
+                if (other > 0)
+                {
+                    result.Details += $"; {other} on a source that is not in the Excel file";
+                }
+                return result;
+            }
+
             if (matched.Count == 0)
             {
                 result.Status = DocumentStatus.NoMatch;
@@ -255,7 +300,11 @@ public class MigrationService : IMigrationService
             if (_appConfig.DryRun)
             {
                 result.Status = DocumentStatus.WouldConvert;
-                result.Details = $"{matched.Count} data provider(s): {string.Join(", ", matched.Select(dp => dp.Name))}";
+                result.Details = $"{matched.Count} data provider(s) on UNV: {string.Join(", ", matched.Select(dp => $"{dp.Name} [source {dp.DataSourceId}]"))}";
+                if (converted.Count > 0)
+                {
+                    result.Details += $"; PARTLY CONVERTED, already on UNX: {string.Join(", ", converted.Select(dp => dp.Name))}";
+                }
                 return result;
             }
 
@@ -276,6 +325,22 @@ public class MigrationService : IMigrationService
                 result.Status = DocumentStatus.Failed;
                 result.Details = $"Not converted: {string.Join(", ", failedNames)}. Document left unchanged.";
                 _logger.LogError($"FAILURE: Document {docId} ({result.DocumentName}) - {result.Details}");
+                return result;
+            }
+
+            if (!_appConfig.VerifyAfterSave)
+            {
+                if (await _docService.SaveDocumentAsync(docId))
+                {
+                    result.Status = DocumentStatus.Converted;
+                    result.Details = $"{matched.Count} data provider(s) converted (not verified).";
+                    _logger.LogSuccess($"SUCCESS: Document {docId} ({result.DocumentName}) converted and saved.");
+                }
+                else
+                {
+                    hasUnsavedChanges = true;
+                    MarkSaveFailed(result);
+                }
                 return result;
             }
 
@@ -301,9 +366,7 @@ public class MigrationService : IMigrationService
             else
             {
                 hasUnsavedChanges = true;
-                result.Status = DocumentStatus.Failed;
-                result.Details = "Conversion succeeded but saving failed. Document left unchanged.";
-                _logger.LogError($"FAILURE: Document {docId} ({result.DocumentName}) - {result.Details}");
+                MarkSaveFailed(result);
             }
 
             return result;
@@ -325,20 +388,28 @@ public class MigrationService : IMigrationService
         }
     }
 
+    private void MarkSaveFailed(DocumentResult result)
+    {
+        result.Status = DocumentStatus.Failed;
+        result.Details = "Conversion succeeded but saving failed. Document left unchanged.";
+        _logger.LogError($"FAILURE: Document {result.DocumentId} ({result.DocumentName}) - {result.Details}");
+    }
+
     private void WriteSummary(List<DocumentResult> results)
     {
         int Count(DocumentStatus s) => results.Count(r => r.Status == s);
 
         _logger.LogInformation("==================================================");
         _logger.LogInformation($"Documents scanned:          {results.Count}");
-        _logger.LogInformation($"No matching UNV:            {Count(DocumentStatus.NoMatch)}");
+        _logger.LogInformation($"{(_appConfig.DryRun ? "Other source (not in Excel):" : "No matching UNV:           ")} {Count(DocumentStatus.NoMatch)}");
         if (_appConfig.DryRun)
         {
-            _logger.LogInformation($"Would be converted:         {Count(DocumentStatus.WouldConvert)}");
+            _logger.LogSuccess($"Already converted (UNX):    {Count(DocumentStatus.AlreadyConverted)}");
+            _logger.LogWarning($"Still on UNV:               {Count(DocumentStatus.WouldConvert)}");
         }
         else
         {
-            _logger.LogSuccess($"Converted and verified:     {Count(DocumentStatus.Converted)}");
+            _logger.LogSuccess($"{(_appConfig.VerifyAfterSave ? "Converted and verified:    " : "Converted and saved:       ")} {Count(DocumentStatus.Converted)}");
             if (Count(DocumentStatus.NotPersisted) > 0)
             {
                 _logger.LogError($"NOT persisted (still UNV):  {Count(DocumentStatus.NotPersisted)}");
@@ -364,7 +435,7 @@ public class MigrationService : IMigrationService
         try
         {
             var dir = _appConfig.OutputDirectory ?? AppDomain.CurrentDomain.BaseDirectory;
-            var path = Path.Combine(dir, $"MigrationReport_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
+            var path = Path.Combine(dir, $"{(_appConfig.DryRun ? "CheckReport" : "MigrationReport")}_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
             var sb = new StringBuilder();
             sb.AppendLine("DocumentId;DocumentName;Status;Details");
             foreach (var r in reportRows)
@@ -389,7 +460,7 @@ public class MigrationService : IMigrationService
             : value;
     }
 
-    private enum DocumentStatus { Converted, NotPersisted, Unverified, Failed, Error, WouldConvert, NoMatch }
+    private enum DocumentStatus { Converted, NotPersisted, Unverified, Failed, Error, WouldConvert, AlreadyConverted, NoMatch }
 
     private class DocumentResult
     {
