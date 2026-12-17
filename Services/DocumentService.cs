@@ -115,6 +115,25 @@ public class DocumentService : IDocumentService
         return result;
     }
 
+    public async Task<Dictionary<string, CmsEntry>> GetDataSourcesByIdAsync(IReadOnlyCollection<string> ids)
+    {
+        var result = new Dictionary<string, CmsEntry>(StringComparer.Ordinal);
+        foreach (var chunk in ids.Where(i => int.TryParse(i, out _)).Distinct().Chunk(50))
+        {
+            var query = new CmsQueryRequest
+            {
+                Query = $"SELECT SI_ID, SI_NAME, SI_CUID, SI_KIND FROM CI_APPOBJECTS WHERE SI_ID IN ({string.Join(",", chunk)})"
+            };
+            var response = await ExecuteWithSessionRetryAsync(() =>
+                _httpClient.PostAsJsonAsync<CmsQueryResponse>("v1/cmsquery?page=1&pagesize=200", query));
+            foreach (var entry in response?.Entries ?? new List<CmsEntry>())
+            {
+                result[entry.GetId().ToString()] = entry;
+            }
+        }
+        return result;
+    }
+
     private async Task<List<CmsEntry>> QueryWebiDocumentsAsync(int? folderId)
     {
         // SI_INSTANCE = 0: the document itself, not scheduled instances.

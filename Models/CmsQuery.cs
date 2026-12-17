@@ -37,6 +37,9 @@ public class CmsEntry
     [JsonPropertyName("SI_CUID")]
     public string SiCuid { get; set; }
 
+    [JsonPropertyName("SI_KIND")]
+    public string? SiKind { get; set; }
+
     // Helper to get int ID safely
     public int GetId()
     {

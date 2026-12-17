@@ -112,7 +112,71 @@ public class MigrationService : IMigrationService
             }
         }
 
+        if (_appConfig.DryRun)
+        {
+            await DescribeOtherSourcesAsync(results.ToList());
+        }
+
         WriteSummary(results.ToList());
+    }
+
+    /// <summary>
+    /// DryRun only: adds name and type of every source that is not in the Excel
+    /// file to the report, and lists each such source once in the log so that
+    /// missing mappings can be added.
+    /// </summary>
+    private async Task DescribeOtherSourcesAsync(List<DocumentResult> results)
+    {
+        var affected = results.Where(r => r.OtherSources.Count > 0).ToList();
+        var ids = affected.SelectMany(r => r.OtherSources).Select(dp => dp.DataSourceId)
+            .Where(id => !string.IsNullOrEmpty(id)).Distinct().ToList();
+
+        var known = new Dictionary<string, CmsEntry>();
+        bool lookupFailed = false;
+        if (ids.Count > 0)
+        {
+            try
+            {
+                known = await _docService.GetDataSourcesByIdAsync(ids);
+            }
+            catch (Exception ex)
+            {
+                lookupFailed = true;
+                _logger.LogWarning($"Names of the sources that are not in the Excel file could not be read: {ex.Message}");
+            }
+        }
+
+        string Describe(string? id)
+        {
+            if (string.IsNullOrEmpty(id))
+            {
+                return "no source ID";
+            }
+            if (!known.TryGetValue(id, out var source))
+            {
+                return lookupFailed ? $"source {id}" : $"source {id}, not found in CMS";
+            }
+            string type = source.SiKind switch
+            {
+                "Universe" => "UNV",
+                "DSL.Universe" => "UNX",
+                null or "" => "type unknown",
+                _ => source.SiKind
+            };
+            return $"source {id}, {type} '{source.SiName}'";
+        }
+
+        foreach (var r in affected)
+        {
+            string text = "NOT IN EXCEL: " + string.Join(", ", r.OtherSources.Select(dp => $"{dp.Name} [{Describe(dp.DataSourceId)}]"));
+            r.Details = string.IsNullOrEmpty(r.Details) ? text : $"{r.Details}; {text}";
+        }
+
+        foreach (var id in ids)
+        {
+            int count = affected.Count(r => r.OtherSources.Any(dp => dp.DataSourceId == id));
+            _logger.LogWarning($"NOT IN EXCEL: {Describe(id)} - used by {count} document(s).");
+        }
     }
 
     private async Task<HashSet<string>> ResolveTargetIdsAsync(List<string> targets)
@@ -274,21 +338,26 @@ public class MigrationService : IMigrationService
                 ? dataProviders.Where(dp => dp.DataSourceId != null && !matched.Contains(dp) && _targetIds.Contains(dp.DataSourceId)).ToList()
                 : new List<DataProvider>();
 
+            if (_appConfig.DryRun)
+            {
+                result.OtherSources = dataProviders.Except(matched).Except(converted).ToList();
+            }
+
             if (matched.Count == 0 && converted.Count > 0)
             {
                 result.Status = DocumentStatus.AlreadyConverted;
                 result.Details = $"{converted.Count} data provider(s) on UNX: {string.Join(", ", converted.Select(dp => $"{dp.Name} [source {dp.DataSourceId}]"))}";
-                int other = dataProviders.Count - converted.Count;
-                if (other > 0)
-                {
-                    result.Details += $"; {other} on a source that is not in the Excel file";
-                }
                 return result;
             }
 
             if (matched.Count == 0)
             {
                 result.Status = DocumentStatus.NoMatch;
+                if (_appConfig.DryRun)
+                {
+                    result.Status = DocumentStatus.OtherSource;
+                    result.Details = dataProviders.Count == 0 ? "Document has no data providers." : null;
+                }
                 return result;
             }
 
@@ -401,7 +470,7 @@ public class MigrationService : IMigrationService
 
         _logger.LogInformation("==================================================");
         _logger.LogInformation($"Documents scanned:          {results.Count}");
-        _logger.LogInformation($"{(_appConfig.DryRun ? "Other source (not in Excel):" : "No matching UNV:           ")} {Count(DocumentStatus.NoMatch)}");
+        _logger.LogInformation($"{(_appConfig.DryRun ? "Other source (not in Excel):" : "No matching UNV:           ")} {Count(_appConfig.DryRun ? DocumentStatus.OtherSource : DocumentStatus.NoMatch)}");
         if (_appConfig.DryRun)
         {
             _logger.LogSuccess($"Already converted (UNX):    {Count(DocumentStatus.AlreadyConverted)}");
@@ -460,7 +529,7 @@ public class MigrationService : IMigrationService
             : value;
     }
 
-    private enum DocumentStatus { Converted, NotPersisted, Unverified, Failed, Error, WouldConvert, AlreadyConverted, NoMatch }
+    private enum DocumentStatus { Converted, NotPersisted, Unverified, Failed, Error, WouldConvert, OtherSource, AlreadyConverted, NoMatch }
 
     private class DocumentResult
     {
@@ -469,6 +538,7 @@ public class MigrationService : IMigrationService
         public DocumentStatus Status { get; set; }
         public string? Details { get; set; }
         public List<DataProvider> ConvertedFrom { get; set; } = new();
+        public List<DataProvider> OtherSources { get; set; } = new();
         public string PreSaveCheck { get; set; } = string.Empty;
     }
 }

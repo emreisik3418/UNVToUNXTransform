@@ -55,7 +55,7 @@ Re-running the tool is safe: documents that were already converted no longer use
      "SourceFolderId": 12345
    }
    ```
-   Set `"DryRun": true` in the `Application` section to only analyse the documents, without changing anything. Run it before a migration to see what would be converted, and again afterwards as a check. The result is written to `CheckReport_<timestamp>.csv`: `AlreadyConverted` (on a target UNX), `WouldConvert` (still on the UNV, including partly converted documents) and `Error` (could not be read).
+   Set `"DryRun": true` in the `Application` section to only analyse the documents, without changing anything. Run it before a migration to see what would be converted, and again afterwards as a check. The result is written to `CheckReport_<timestamp>.csv`: `AlreadyConverted` (on a target UNX), `WouldConvert` (still on the UNV, including partly converted documents), `OtherSource` (no data provider uses an ID from the Excel file) and `Error` (could not be read). Sources missing from the Excel file are listed with ID, type (UNV/UNX) and name, both per document and once each in the log.
 
    `SourceFolderId` is the folder's `SI_ID` (find it in the CMC, or via the folder's URL/properties). It's translated into an `SI_ANCESTOR = <id>` condition in the CMS query, which matches documents anywhere under that folder, not just direct children.
 

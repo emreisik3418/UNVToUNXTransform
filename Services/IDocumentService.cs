@@ -17,6 +17,12 @@ public interface IDocumentService
     Task<Dictionary<string, string>> GetUniverseIdsByCuidAsync(IReadOnlyCollection<string> cuids);
 
     /// <summary>
+    /// Looks up name and kind ("Universe" = UNV, "DSL.Universe" = UNX) of data
+    /// sources by SI_ID. IDs that do not exist are missing from the result.
+    /// </summary>
+    Task<Dictionary<string, CmsEntry>> GetDataSourcesByIdAsync(IReadOnlyCollection<string> ids);
+
+    /// <summary>
     /// Reads a document's data providers. NOTE: this opens the document in a
     /// WebI Processing Server session - the caller must call
     /// <see cref="CloseDocumentAsync"/> once it is done with the document.
