@@ -250,7 +250,8 @@ public class DocumentService : IDocumentService
         // SAP documents the same two parameters for GET and POST. Without them the
         // POST fails for some documents with WSR 00100 "Argument
         // targetDatasourceId must not be null", although the GET succeeded.
-        string mappingUrl = $"raylight/v1/documents/{docId}/dataproviders/mappings?originDataProviderIds={dpIdsEncoded}&targetDatasourceId={targetUnxIdEncoded}";
+        // Names are case-sensitive; SAP spells it "originDataproviderIds" (lowercase "p").
+        string mappingUrl = $"raylight/v1/documents/{docId}/dataproviders/mappings?originDataproviderIds={dpIdsEncoded}&targetDatasourceId={targetUnxIdEncoded}";
 
         _logger.LogInformation($"Fetching mapping plan for Doc {docId}, DPs [{dpIdsStr}] -> Target {targetUnxId}...");
 
