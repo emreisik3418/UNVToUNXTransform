@@ -224,7 +224,14 @@ public class DocumentService : IDocumentService
 
         if (responseNode != null)
         {
-            _logger.LogSuccess($"Successfully changed data source for Document {docId} DPs [{dpIdsStr}].");
+            // A 2xx answer alone does not prove the change took effect, so keep
+            // what the server actually said.
+            string serverReply = responseNode.ToJsonString();
+            if (serverReply.Length > 500)
+            {
+                serverReply = serverReply.Substring(0, 500) + "...";
+            }
+            _logger.LogInformation($"Mapping plan accepted for Document {docId} DPs [{dpIdsStr}]. Server reply: {serverReply}");
             return true;
         }
 
@@ -235,6 +242,21 @@ public class DocumentService : IDocumentService
     {
         [System.Text.Json.Serialization.JsonPropertyName("document")]
         public Document? Document { get; set; }
+    }
+
+    public async Task<string?> GetDocumentStateAsync(int docId)
+    {
+        try
+        {
+            var node = await ExecuteWithSessionRetryAsync(() =>
+                _httpClient.GetFromJsonAsync<System.Text.Json.Nodes.JsonNode>($"raylight/v1/documents/{docId}"));
+            return node?["document"]?["state"]?.ToString();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning($"Could not read the state of document {docId}: {ex.Message}");
+            return null;
+        }
     }
 
     public async Task<bool> SaveDocumentAsync(int docId)

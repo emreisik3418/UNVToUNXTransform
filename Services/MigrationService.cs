@@ -77,27 +77,22 @@ public class MigrationService : IMigrationService
             _logger.LogInformation("--------------------------------------------------");
             _logger.LogInformation($"Batch {b + 1}/{totalBatches} (documents {b * batchSize + 1} to {b * batchSize + batch.Count})");
 
-            using (var semaphore = new SemaphoreSlim(maxParallelism))
+            var batchResults = new ConcurrentBag<DocumentResult>();
+            await ForEachParallelAsync(batch, maxParallelism, async entry =>
+                batchResults.Add(await ProcessDocumentAsync(entry, lookup)));
+            foreach (var r in batchResults)
             {
-                var tasks = batch.Select(async entry =>
-                {
-                    await semaphore.WaitAsync();
-                    try
-                    {
-                        results.Add(await ProcessDocumentAsync(entry, lookup));
-                    }
-                    finally
-                    {
-                        semaphore.Release();
-                    }
-                });
-                await Task.WhenAll(tasks);
+                results.Add(r);
             }
+
+            var toVerify = batchResults.Where(r => r.Status == DocumentStatus.Unverified).ToList();
 
             // Between batches nothing is in flight, so this is a safe point to
             // start from a clean session - the same thing that made running the
             // migration in chunks of 100 reports work reliably.
-            if (_config.RefreshSessionAfterEachBatch && b < totalBatches - 1)
+            // Saved documents are always verified in a new session: the old one
+            // could answer from its own copy instead of what is in the CMS.
+            if (toVerify.Count > 0 || (_config.RefreshSessionAfterEachBatch && b < totalBatches - 1))
             {
                 if (!await _authService.RefreshSessionAsync())
                 {
@@ -105,9 +100,83 @@ public class MigrationService : IMigrationService
                     break;
                 }
             }
+
+            if (toVerify.Count > 0)
+            {
+                _logger.LogInformation($"Verifying {toVerify.Count} saved document(s) in a new session...");
+                await ForEachParallelAsync(toVerify, maxParallelism, VerifyDocumentAsync);
+            }
         }
 
         WriteSummary(results.ToList());
+    }
+
+    private static async Task ForEachParallelAsync<T>(IEnumerable<T> items, int maxParallelism, Func<T, Task> action)
+    {
+        using var semaphore = new SemaphoreSlim(maxParallelism);
+        var tasks = items.Select(async item =>
+        {
+            await semaphore.WaitAsync();
+            try
+            {
+                await action(item);
+            }
+            finally
+            {
+                semaphore.Release();
+            }
+        });
+        await Task.WhenAll(tasks);
+    }
+
+    /// <summary>Data providers that still have the source they had before the conversion.</summary>
+    private static List<DataProvider> FindUnchanged(List<DataProvider> before, List<DataProvider> after) =>
+        before.Where(old => after.Any(now => now.Id == old.Id
+            && string.Equals(now.DataSourceId, old.DataSourceId, StringComparison.OrdinalIgnoreCase))).ToList();
+
+    /// <summary>
+    /// Opens a saved document again and checks that its data providers no longer
+    /// use the old UNV. SAP can answer both the mapping and the save with success
+    /// although the stored document still points to the UNV.
+    /// </summary>
+    private async Task VerifyDocumentAsync(DocumentResult result)
+    {
+        int docId = result.DocumentId;
+        try
+        {
+            var current = await _docService.GetDataProvidersAsync(docId);
+            if (current == null)
+            {
+                result.Details = "Saved, but the document could not be read again to verify it. Check it manually.";
+                _logger.LogWarning($"UNVERIFIED: Document '{result.DocumentName}' (ID: {docId}) - {result.Details}");
+                return;
+            }
+
+            var unchanged = FindUnchanged(result.ConvertedFrom, current);
+            if (unchanged.Count > 0)
+            {
+                result.Status = DocumentStatus.NotPersisted;
+                result.Details = $"SAP reported success, but these data providers still use the old UNV: {string.Join(", ", unchanged.Select(dp => $"{dp.Name} [{dp.Id}, source {dp.DataSourceId}]"))}. Before saving: {result.PreSaveCheck}";
+                _logger.LogError($"NOT PERSISTED: Document '{result.DocumentName}' (ID: {docId}) - {result.Details}");
+                return;
+            }
+
+            result.Status = DocumentStatus.Converted;
+            result.Details = $"{result.ConvertedFrom.Count} data provider(s) converted and verified.";
+            _logger.LogSuccess($"SUCCESS: Document {docId} ({result.DocumentName}) verified - {string.Join(", ", current.Where(dp => result.ConvertedFrom.Any(old => old.Id == dp.Id)).Select(dp => $"{dp.Name} now uses source {dp.DataSourceId}"))}.");
+        }
+        catch (Exception ex)
+        {
+            result.Details = $"Saved, but verification failed: {ex.Message}";
+            _logger.LogError($"UNVERIFIED: Document '{result.DocumentName}' (ID: {docId}) - {result.Details}", ex);
+        }
+        finally
+        {
+            if (!await _docService.CloseDocumentAsync(docId))
+            {
+                Interlocked.Increment(ref _closeFailures);
+            }
+        }
     }
 
     private Dictionary<string, string> BuildLookup(IReadOnlyList<DataSourceMapping> mappings)
@@ -124,6 +193,11 @@ public class MigrationService : IMigrationService
                 _logger.LogWarning($"Mapping for Source UNV '{m.SourceUnvId}' has no Target UNX ID - documents using it will be skipped.");
                 continue;
             }
+            if (string.Equals(m.SourceUnvId, m.TargetUnxId, StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogWarning($"Mapping '{m.SourceUnvId}' has the same source and target ID - ignored, it would match again on every run.");
+                continue;
+            }
             if (lookup.TryGetValue(m.SourceUnvId, out var existing))
             {
                 if (!string.Equals(existing, m.TargetUnxId, StringComparison.OrdinalIgnoreCase))
@@ -133,6 +207,10 @@ public class MigrationService : IMigrationService
                 continue;
             }
             lookup[m.SourceUnvId] = m.TargetUnxId;
+        }
+        foreach (var pair in lookup.Where(p => lookup.ContainsKey(p.Value)))
+        {
+            _logger.LogWarning($"Target '{pair.Value}' (of source '{pair.Key}') is also listed as a Source UNV ID - documents converted to it will match again on the next run. Check the Excel file.");
         }
         return lookup;
     }
@@ -201,11 +279,24 @@ public class MigrationService : IMigrationService
                 return result;
             }
 
+            // Diagnosis only: shows whether a conversion that does not stick was
+            // lost when the plan was applied or when the document was saved.
+            var open = await _docService.GetDataProvidersAsync(docId);
+            string state = await _docService.GetDocumentStateAsync(docId) ?? "unknown";
+            var notApplied = open == null ? null : FindUnchanged(matched, open);
+            result.PreSaveCheck = notApplied == null
+                ? $"data providers unreadable, document state '{state}'"
+                : notApplied.Count == 0
+                    ? $"new source active in the open document, document state '{state}'"
+                    : $"old source still active for {string.Join(", ", notApplied.Select(dp => dp.Name))}, document state '{state}'";
+            _logger.LogInformation($"Document {docId} before saving: {result.PreSaveCheck}.");
+
             if (await _docService.SaveDocumentAsync(docId))
             {
-                result.Status = DocumentStatus.Converted;
-                result.Details = $"{matched.Count} data provider(s) converted.";
-                _logger.LogSuccess($"SUCCESS: Document {docId} ({result.DocumentName}) converted and saved.");
+                // Final status is set by VerifyDocumentAsync after the batch.
+                result.Status = DocumentStatus.Unverified;
+                result.Details = "Saved, not verified.";
+                result.ConvertedFrom = matched;
             }
             else
             {
@@ -247,7 +338,15 @@ public class MigrationService : IMigrationService
         }
         else
         {
-            _logger.LogSuccess($"Converted and saved:        {Count(DocumentStatus.Converted)}");
+            _logger.LogSuccess($"Converted and verified:     {Count(DocumentStatus.Converted)}");
+            if (Count(DocumentStatus.NotPersisted) > 0)
+            {
+                _logger.LogError($"NOT persisted (still UNV):  {Count(DocumentStatus.NotPersisted)}");
+            }
+            if (Count(DocumentStatus.Unverified) > 0)
+            {
+                _logger.LogWarning($"Saved but not verified:     {Count(DocumentStatus.Unverified)}");
+            }
             _logger.LogInformation($"Failed (left unchanged):    {Count(DocumentStatus.Failed)}");
         }
         _logger.LogInformation($"Errors (could not process): {Count(DocumentStatus.Error)}");
@@ -290,7 +389,7 @@ public class MigrationService : IMigrationService
             : value;
     }
 
-    private enum DocumentStatus { Converted, Failed, Error, WouldConvert, NoMatch }
+    private enum DocumentStatus { Converted, NotPersisted, Unverified, Failed, Error, WouldConvert, NoMatch }
 
     private class DocumentResult
     {
@@ -298,5 +397,7 @@ public class MigrationService : IMigrationService
         public string DocumentName { get; set; } = string.Empty;
         public DocumentStatus Status { get; set; }
         public string? Details { get; set; }
+        public List<DataProvider> ConvertedFrom { get; set; } = new();
+        public string PreSaveCheck { get; set; } = string.Empty;
     }
 }

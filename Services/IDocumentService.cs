@@ -24,6 +24,12 @@ public interface IDocumentService
     /// </summary>
     Task<List<string>> ChangeDataSourceAsync(int docId, List<string> dataProviderIds, string targetUnxId);
 
+    /// <summary>
+    /// State of the open document as the server reports it ("Original",
+    /// "Modified", ...), or null if it could not be read.
+    /// </summary>
+    Task<string?> GetDocumentStateAsync(int docId);
+
     Task<bool> SaveDocumentAsync(int docId);
 
     /// <summary>
