@@ -330,6 +330,11 @@ public class MigrationService : IMigrationService
                 return result;
             }
 
+            if (_appConfig.DryRun)
+            {
+                await CheckCustomSqlAsync(result, dataProviders);
+            }
+
             var matched = dataProviders
                 .Where(dp => dp.DataSourceId != null && lookup.ContainsKey(dp.DataSourceId))
                 .ToList();
@@ -457,6 +462,42 @@ public class MigrationService : IMigrationService
         }
     }
 
+    /// <summary>
+    /// DryRun only: records which data providers use a custom SQL script. Such a
+    /// script is written for the old universe, so it has to be checked by hand
+    /// after the change of source.
+    /// </summary>
+    private async Task CheckCustomSqlAsync(DocumentResult result, List<DataProvider> dataProviders)
+    {
+        foreach (var dp in dataProviders.Where(dp => !string.IsNullOrEmpty(dp.Id)))
+        {
+            bool? custom = await _docService.IsCustomSqlAsync(result.DocumentId, dp.Id);
+            if (custom == true)
+            {
+                result.CustomSql.Add(dp.Name);
+                _logger.LogWarning($"CUSTOM SQL: Document '{result.DocumentName}' (ID: {result.DocumentId}) DataProvider '{dp.Name}' [{dp.Id}] uses a custom SQL script.");
+            }
+            else if (custom == null)
+            {
+                result.CustomSqlUnknown.Add(dp.Name);
+            }
+        }
+    }
+
+    private static string DescribeCustomSql(DocumentResult r)
+    {
+        var parts = new List<string>();
+        if (r.CustomSql.Count > 0)
+        {
+            parts.Add("YES: " + string.Join(", ", r.CustomSql));
+        }
+        if (r.CustomSqlUnknown.Count > 0)
+        {
+            parts.Add("UNKNOWN: " + string.Join(", ", r.CustomSqlUnknown));
+        }
+        return string.Join(" | ", parts);
+    }
+
     private void MarkSaveFailed(DocumentResult result)
     {
         result.Status = DocumentStatus.Failed;
@@ -475,6 +516,20 @@ public class MigrationService : IMigrationService
         {
             _logger.LogSuccess($"Already converted (UNX):    {Count(DocumentStatus.AlreadyConverted)}");
             _logger.LogWarning($"Still on UNV:               {Count(DocumentStatus.WouldConvert)}");
+            int customDocs = results.Count(r => r.CustomSql.Count > 0);
+            int unknownDocs = results.Count(r => r.CustomSqlUnknown.Count > 0);
+            if (customDocs > 0)
+            {
+                _logger.LogWarning($"With custom SQL script:     {customDocs} document(s), {results.Sum(r => r.CustomSql.Count)} data provider(s)");
+            }
+            else
+            {
+                _logger.LogInformation("With custom SQL script:     0");
+            }
+            if (unknownDocs > 0)
+            {
+                _logger.LogWarning($"Custom SQL not determined:  {unknownDocs} document(s) (no query plan, e.g. context prompts)");
+            }
         }
         else
         {
@@ -506,10 +561,21 @@ public class MigrationService : IMigrationService
             var dir = _appConfig.OutputDirectory ?? AppDomain.CurrentDomain.BaseDirectory;
             var path = Path.Combine(dir, $"{(_appConfig.DryRun ? "CheckReport" : "MigrationReport")}_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
             var sb = new StringBuilder();
-            sb.AppendLine("DocumentId;DocumentName;Status;Details");
-            foreach (var r in reportRows)
+            if (_appConfig.DryRun)
             {
-                sb.AppendLine($"{r.DocumentId};{Csv(r.DocumentName)};{r.Status};{Csv(r.Details)}");
+                sb.AppendLine("DocumentId;DocumentName;Status;CustomSql;Details");
+                foreach (var r in reportRows)
+                {
+                    sb.AppendLine($"{r.DocumentId};{Csv(r.DocumentName)};{r.Status};{Csv(DescribeCustomSql(r))};{Csv(r.Details)}");
+                }
+            }
+            else
+            {
+                sb.AppendLine("DocumentId;DocumentName;Status;Details");
+                foreach (var r in reportRows)
+                {
+                    sb.AppendLine($"{r.DocumentId};{Csv(r.DocumentName)};{r.Status};{Csv(r.Details)}");
+                }
             }
             // UTF-8 with BOM so Excel shows Turkish characters correctly.
             File.WriteAllText(path, sb.ToString(), new UTF8Encoding(true));
@@ -540,5 +606,7 @@ public class MigrationService : IMigrationService
         public List<DataProvider> ConvertedFrom { get; set; } = new();
         public List<DataProvider> OtherSources { get; set; } = new();
         public string PreSaveCheck { get; set; } = string.Empty;
+        public List<string> CustomSql { get; set; } = new();
+        public List<string> CustomSqlUnknown { get; set; } = new();
     }
 }

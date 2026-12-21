@@ -176,6 +176,38 @@ public class DocumentService : IDocumentService
         return entries;
     }
 
+    public async Task<bool?> IsCustomSqlAsync(int docId, string dataProviderId)
+    {
+        try
+        {
+            var node = await ExecuteWithSessionRetryAsync(() =>
+                _httpClient.GetFromJsonAsync<System.Text.Json.Nodes.JsonNode>(
+                    $"raylight/v1/documents/{docId}/dataproviders/{Uri.EscapeDataString(dataProviderId)}/queryplan"));
+
+            // JSON form of <queryplan custom="true" editable="true">: {"queryplan":{"@custom":"true",...}}
+            var custom = node?["queryplan"]?["@custom"];
+            if (custom == null)
+            {
+                return null;
+            }
+            string text = custom.ToString().Trim();
+            if (string.Equals(text, "true", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            if (string.Equals(text, "false", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning($"Could not read the query plan of document {docId}, data provider {dataProviderId}: {ex.Message}");
+            return null;
+        }
+    }
+
     public async Task<List<DataProvider>?> GetDataProvidersAsync(int docId)
     {
         try
