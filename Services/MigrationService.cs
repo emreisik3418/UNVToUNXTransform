@@ -311,7 +311,7 @@ public class MigrationService : IMigrationService
     private async Task<DocumentResult> ProcessDocumentAsync(CmsEntry entry, IReadOnlyDictionary<string, string> lookup)
     {
         int docId = entry.GetId();
-        var result = new DocumentResult { DocumentId = docId, DocumentName = entry.SiName ?? string.Empty };
+        var result = new DocumentResult { DocumentId = docId, DocumentCuid = entry.SiCuid ?? string.Empty, DocumentName = entry.SiName ?? string.Empty };
         bool hasUnsavedChanges = false;
 
         // Logged before the first request, so that if the run stops the last
@@ -563,18 +563,18 @@ public class MigrationService : IMigrationService
             var sb = new StringBuilder();
             if (_appConfig.DryRun)
             {
-                sb.AppendLine("DocumentId;DocumentName;Status;CustomSql;Details");
+                sb.AppendLine("DocumentId;DocumentCuid;DocumentName;Status;CustomSql;Details");
                 foreach (var r in reportRows)
                 {
-                    sb.AppendLine($"{r.DocumentId};{Csv(r.DocumentName)};{r.Status};{Csv(DescribeCustomSql(r))};{Csv(r.Details)}");
+                    sb.AppendLine($"{r.DocumentId};{Csv(r.DocumentCuid)};{Csv(r.DocumentName)};{r.Status};{Csv(DescribeCustomSql(r))};{Csv(r.Details)}");
                 }
             }
             else
             {
-                sb.AppendLine("DocumentId;DocumentName;Status;Details");
+                sb.AppendLine("DocumentId;DocumentCuid;DocumentName;Status;Details");
                 foreach (var r in reportRows)
                 {
-                    sb.AppendLine($"{r.DocumentId};{Csv(r.DocumentName)};{r.Status};{Csv(r.Details)}");
+                    sb.AppendLine($"{r.DocumentId};{Csv(r.DocumentCuid)};{Csv(r.DocumentName)};{r.Status};{Csv(r.Details)}");
                 }
             }
             // UTF-8 with BOM so Excel shows Turkish characters correctly.
@@ -600,6 +600,7 @@ public class MigrationService : IMigrationService
     private class DocumentResult
     {
         public int DocumentId { get; set; }
+        public string DocumentCuid { get; set; } = string.Empty;
         public string DocumentName { get; set; } = string.Empty;
         public DocumentStatus Status { get; set; }
         public string? Details { get; set; }
