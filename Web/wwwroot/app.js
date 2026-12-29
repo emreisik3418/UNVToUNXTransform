@@ -76,7 +76,8 @@ const JOB_STATUS = {
 const jobBadge = (s) => el('span', { class: 'st st-' + (JOB_STATUS[s] || { cls: 'info' }).cls }, (JOB_STATUS[s] || { tr: s }).tr);
 const modeBadge = (dry) => el('span', { class: 'badge ' + (dry ? 'badge-dry' : 'badge-convert') }, dry ? 'Kontrol' : 'Dönüştürme');
 
-function tiles(container, counts, total) {
+/** extra: [{ n, label, cls, onclick }] shown after the status tiles (only when n > 0). */
+function tiles(container, counts, total, extra = []) {
   container.replaceChildren();
   if (total !== undefined && total !== null) {
     container.append(el('div', { class: 'tile t-info' }, el('div', { class: 'n' }, total), el('div', { class: 'l' }, 'Taranan rapor')));
@@ -84,6 +85,10 @@ function tiles(container, counts, total) {
   const keys = STATUS_ORDER.filter((k) => counts[k]).concat(Object.keys(counts).filter((k) => !STATUS_ORDER.includes(k)));
   for (const k of keys) {
     container.append(el('div', { class: 'tile t-' + statusInfo(k).cls }, el('div', { class: 'n' }, counts[k]), el('div', { class: 'l' }, statusInfo(k).tr)));
+  }
+  for (const x of extra.filter((x) => x.n > 0)) {
+    container.append(el('div', { class: 'tile t-' + x.cls + (x.onclick ? ' tile-link' : ''), onclick: x.onclick, title: x.title },
+      el('div', { class: 'n' }, x.n), el('div', { class: 'l' }, x.label)));
   }
 }
 
@@ -273,6 +278,7 @@ $('startBtn').addEventListener('click', async () => {
 // ---------------------------------------------------------------------------
 let liveTimer = null;
 let currentJobId = null;
+let finalShownId = null; // finished job whose final state is on screen
 
 function appendLog(lines) {
   const box = $('logBox');
@@ -296,70 +302,94 @@ $('logProblems').addEventListener('change', () => {
 async function pollLive() {
   clearTimeout(liveTimer);
   try {
-    const data = await api(`/jobs/current?after=${state.logSeq}`);
+    const data = await api(`/jobs/current?after=${state.logSeq}${currentJobId ? `&job=${currentJobId}` : ''}`);
     renderLive(data);
   } catch { /* shown on next poll */ }
   liveTimer = setTimeout(pollLive, state.running ? 2000 : 6000);
 }
 
+function setIdle() {
+  state.running = null;
+  const pill = $('jobPill');
+  pill.textContent = 'Boşta';
+  pill.className = 'pill pill-idle';
+  $('runBusy').classList.add('hidden');
+  $('startBtn').disabled = false;
+}
+
 function renderLive(data) {
   const pill = $('jobPill');
-  if (!data.running) {
-    if (state.running) {
-      // The job just finished.
-      const id = state.running.id;
-      $('liveDone').replaceChildren('İş bitti. ', el('a', { href: '#', onclick: (e) => { e.preventDefault(); showTab('history'); openJob(id); } }, 'Sonuçları görüntüle'));
-      $('liveDone').classList.remove('hidden');
-      $('liveEmpty').classList.add('hidden');
-      $('stopBtn').disabled = true;
-      $('livePhase').textContent = 'Bitti';
-    } else if (!currentJobId) {
+  if (!data.job) {
+    // Nothing running and no just-finished job to show.
+    if (!currentJobId && !finalShownId) {
       $('liveEmpty').classList.remove('hidden');
       $('liveJob').classList.add('hidden');
     }
-    state.running = null;
-    pill.textContent = 'Boşta';
-    pill.className = 'pill pill-idle';
-    $('runBusy').classList.add('hidden');
-    $('startBtn').disabled = false;
+    setIdle();
     return;
   }
 
   const job = data.job;
-  state.running = job;
+  const finished = !data.running;
   if (currentJobId !== job.id) {
     currentJobId = job.id;
+    finalShownId = null;
     state.logSeq = 0;
     $('logBox').replaceChildren();
     $('liveDone').classList.add('hidden');
   }
-  pill.textContent = data.stopping ? 'Durduruluyor…' : `İş çalışıyor · ${job.startedBy}`;
-  pill.className = 'pill pill-run';
-  $('runBusy').textContent = `${job.startedBy} kullanıcısının başlattığı iş çalışıyor. Yeni iş, bu iş bitince başlatılabilir.`;
-  $('runBusy').classList.remove('hidden');
-  $('startBtn').disabled = true;
+  if (finished) {
+    setIdle();
+  } else {
+    state.running = job;
+    pill.textContent = data.stopping ? 'Durduruluyor…' : `İş çalışıyor · ${job.startedBy}`;
+    pill.className = 'pill pill-run';
+    $('runBusy').textContent = `${job.startedBy} kullanıcısının başlattığı iş çalışıyor. Yeni iş, bu iş bitince başlatılabilir.`;
+    $('runBusy').classList.remove('hidden');
+    $('startBtn').disabled = true;
+  }
 
   $('liveEmpty').classList.add('hidden');
   $('liveJob').classList.remove('hidden');
   $('liveMode').replaceWith(Object.assign(modeBadge(job.dryRun), { id: 'liveMode' }));
   $('liveTitle').textContent = job.folderNames.join(', ');
-  $('liveMeta').textContent = `Başlatan: ${job.startedBy} · ${fmtDate(job.startedAt)} · Süre: ${fmtDuration(job.startedAt)} · Eşleme: ${job.mappingName}` +
+  $('liveMeta').textContent = `Başlatan: ${job.startedBy} · ${fmtDate(job.startedAt)} · Süre: ${fmtDuration(job.startedAt, job.finishedAt)} · Eşleme: ${job.mappingName}` +
     (job.verifyAfterSave ? ' · Doğrulama açık' : '');
+  $('stopBtn').classList.toggle('hidden', finished);
   $('stopBtn').disabled = data.stopping;
   $('stopBtn').textContent = data.stopping ? 'Durduruluyor…' : 'Durdur';
 
   const p = data.progress;
   const pct = p.total ? Math.round((p.finished / p.total) * 100) : 0;
   $('liveBar').style.width = pct + '%';
-  $('livePhase').textContent = translatePhase(p.phase);
+  $('livePhase').textContent = finished ? `Bitti: ${(JOB_STATUS[job.status] || { tr: job.status }).tr}` : translatePhase(p.phase);
   $('liveCount').textContent = p.total ? `${p.finished} / ${p.total} rapor (%${pct})` : '';
-  tiles($('liveTiles'), p.counts);
+  tiles($('liveTiles'), p.counts, null, problemTiles(p.customSql, p.customSqlUnknown, p.logErrors, p.logWarnings));
 
   if (data.log.length) {
     appendLog(data.log);
     state.logSeq = data.log[data.log.length - 1].seq;
   }
-  if (data.log.length >= 1000) setTimeout(pollLive, 50); // catch up quickly
+  if (data.log.length >= 1000) { setTimeout(pollLive, 50); return; } // catch up quickly
+
+  if (finished) {
+    $('liveDone').replaceChildren('İş bitti. ', el('a', { href: '#', onclick: (e) => { e.preventDefault(); showTab('history'); openJob(job.id); } }, 'Sonuçları görüntüle'));
+    $('liveDone').classList.remove('hidden');
+    $('liveEmpty').classList.add('hidden');
+    finalShownId = job.id;
+    currentJobId = null; // shown in full; stop asking for it
+  }
+}
+
+/** Tiles for custom SQL and log problems; clicking the log tiles shows only warnings and errors. */
+function problemTiles(customSql, customSqlUnknown, logErrors, logWarnings) {
+  const onlyProblems = () => { $('logProblems').checked = true; $('logProblems').dispatchEvent(new Event('change')); $('logBox').scrollIntoView({ behavior: 'smooth' }); };
+  return [
+    { n: customSql, label: 'Custom SQL olan rapor', cls: 'warn' },
+    { n: customSqlUnknown, label: 'Custom SQL belirlenemeyen rapor', cls: 'warn', title: 'Sorgu planı okunamadı (ör. servis hesabının yetkisi yok, context prompt)' },
+    { n: logErrors, label: "Log'da hata", cls: 'err', onclick: onlyProblems, title: 'Tıklayınca yalnızca uyarı ve hatalar gösterilir' },
+    { n: logWarnings, label: "Log'da uyarı", cls: 'warn', onclick: onlyProblems, title: 'Tıklayınca yalnızca uyarı ve hatalar gösterilir' },
+  ];
 }
 
 function translatePhase(p) {
@@ -430,7 +460,12 @@ async function openJob(id) {
 
   const counts = {};
   for (const r of detail.results) counts[r.status] = (counts[r.status] || 0) + 1;
-  tiles($('detailTiles'), counts, j.total);
+  const customSql = detail.results.filter((r) => (r.customSql || '').includes('YES:')).length;
+  const customSqlUnknown = detail.results.filter((r) => (r.customSql || '').includes('UNKNOWN:')).length;
+  tiles($('detailTiles'), counts, j.total, problemTiles(customSql, customSqlUnknown, 0, 0).slice(0, 2).concat([
+    { n: j.logErrors || 0, label: "Log'da hata", cls: 'err', onclick: () => window.open(`api/jobs/${id}/log`), title: 'Logu açar' },
+    { n: j.logWarnings || 0, label: "Log'da uyarı", cls: 'warn', onclick: () => window.open(`api/jobs/${id}/log`), title: 'Logu açar' },
+  ]));
 
   const chips = $('statusChips');
   chips.replaceChildren();

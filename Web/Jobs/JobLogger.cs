@@ -15,6 +15,14 @@ public sealed class JobLogger : ILogger, IDisposable
     private readonly StreamWriter _file;
     private readonly object _sync = new();
     private int _seq;
+    private int _errors;
+    private int _warnings;
+
+    /// <summary>Number of ERROR lines so far.</summary>
+    public int Errors { get { lock (_sync) return _errors; } }
+
+    /// <summary>Number of WARN lines so far.</summary>
+    public int Warnings { get { lock (_sync) return _warnings; } }
 
     public JobLogger(string path)
     {
@@ -32,6 +40,8 @@ public sealed class JobLogger : ILogger, IDisposable
         lock (_sync)
         {
             var line = new LogLine(++_seq, DateTimeOffset.Now, level, text);
+            if (level == "ERROR") _errors++;
+            if (level == "WARN") _warnings++;
             _lines.Add(line);
             if (_lines.Count > MaxLinesInMemory)
             {
@@ -56,6 +66,7 @@ public sealed class JobLogger : ILogger, IDisposable
         }
     }
 
+    /// <summary>Closes log.txt. The lines stay readable in memory.</summary>
     public void Dispose()
     {
         lock (_sync)

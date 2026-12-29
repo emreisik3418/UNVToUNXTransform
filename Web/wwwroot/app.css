@@ -185,3 +185,5 @@ dialog::backdrop { background: rgba(15, 23, 36, .45); }
   main { padding: 14px; }
   input[type=text], input[type=search] { min-width: 0; width: 100%; }
 }
+.tile-link { cursor: pointer; }
+.tile-link:hover { background: #f7f9fb; }

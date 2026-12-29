@@ -211,23 +211,42 @@ changes.MapPost("/jobs/{id}/stop", (string id, HttpContext ctx, JobManager jobs)
 
 api.MapGet("/jobs", (JobManager jobs) => Results.Ok(jobs.History()));
 
-// Live view: job, progress and the log lines after 'after'.
-api.MapGet("/jobs/current", (int? after, JobManager jobs) =>
+// Live view: job, progress and the log lines after 'after'. When the job the
+// browser follows ('job') has just finished, its final state is returned once
+// more with running = false, so the last documents and log lines are not lost.
+api.MapGet("/jobs/current", (int? after, string? job, JobManager jobs) =>
 {
-    var job = jobs.Current;
-    if (job == null)
+    var current = jobs.Current;
+    var shown = current;
+    if (shown == null)
     {
-        return Results.Ok(new { running = false });
+        var last = jobs.LastFinished;
+        if (last == null || last.Record.Id != job)
+        {
+            return Results.Ok(new { running = false });
+        }
+        shown = last;
     }
-    var p = job.Progress;
-    var lines = job.Logger.After(after ?? 0, 1000);
+    var p = shown.Progress;
+    var outcomes = p.Outcomes();
     return Results.Ok(new
     {
-        running = true,
-        job = job.Record,
-        stopping = job.Cancellation.IsCancellationRequested,
-        progress = new { total = p.Total, started = p.Started, finished = p.Finished, phase = p.Phase, counts = p.CountsByStatus() },
-        log = lines
+        running = current != null,
+        job = shown.Record,
+        stopping = current != null && shown.Cancellation.IsCancellationRequested,
+        progress = new
+        {
+            total = p.Total,
+            started = p.Started,
+            finished = p.Finished,
+            phase = current != null ? p.Phase : "Finished",
+            counts = p.CountsByStatus(),
+            customSql = outcomes.Count(o => o.CustomSql.Contains("YES:")),
+            customSqlUnknown = outcomes.Count(o => o.CustomSql.Contains("UNKNOWN:")),
+            logErrors = shown.Logger.Errors,
+            logWarnings = shown.Logger.Warnings
+        },
+        log = shown.Logger.After(after ?? 0, 1000)
     });
 });
 

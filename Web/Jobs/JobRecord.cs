@@ -31,4 +31,8 @@ public class JobRecord
     public int Total { get; set; }
     public Dictionary<string, int> Counts { get; set; } = new();
     public string? ReportFile { get; set; }
+    public int CustomSqlDocuments { get; set; }
+    public int CustomSqlUnknownDocuments { get; set; }
+    public int LogErrors { get; set; }
+    public int LogWarnings { get; set; }
 }

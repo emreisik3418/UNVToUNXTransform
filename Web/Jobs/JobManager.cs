@@ -26,6 +26,7 @@ public class JobManager
     private readonly string _jobsDir;
     private readonly object _sync = new();
     private RunningJob? _current;
+    private RunningJob? _lastFinished;
 
     public JobManager(IConfiguration configuration, IOptions<WebOptions> options, MappingStore mappings, AuditLog audit, ILogger<JobManager> log)
     {
@@ -49,6 +50,15 @@ public class JobManager
     public RunningJob? Current
     {
         get { lock (_sync) return _current; }
+    }
+
+    /// <summary>
+    /// The job that finished last, kept in memory so a browser that was
+    /// following it can still fetch its final numbers and last log lines.
+    /// </summary>
+    public RunningJob? LastFinished
+    {
+        get { lock (_sync) return _lastFinished; }
     }
 
     public static bool IsValidId(string id) =>
@@ -192,6 +202,9 @@ public class JobManager
             record.Total = job.Progress.Total;
             record.Counts = job.Progress.CountsByStatus().ToDictionary(p => p.Key, p => p.Value);
             record.ReportFile = job.Progress.ReportPath == null ? null : Path.GetFileName(job.Progress.ReportPath);
+            var outcomes = job.Progress.Outcomes();
+            record.CustomSqlDocuments = outcomes.Count(o => o.CustomSql.Contains("YES:"));
+            record.CustomSqlUnknownDocuments = outcomes.Count(o => o.CustomSql.Contains("UNKNOWN:"));
             try
             {
                 File.WriteAllText(Path.Combine(dir, "results.json"), JsonSerializer.Serialize(job.Progress.Outcomes()));
@@ -201,11 +214,14 @@ public class JobManager
                 _log.LogError(ex, "Could not write results of job {Id}", record.Id);
             }
             logger.LogInformation($"Job {record.Id} finished: {record.Status}.");
+            record.LogErrors = logger.Errors;
+            record.LogWarnings = logger.Warnings;
             Save(record);
             _audit.Write(record.StartedBy, "job.end", new { id = record.Id, record.Status, record.Counts });
 
             lock (_sync)
             {
+                _lastFinished = job;
                 _current = null;
             }
             logger.Dispose();
