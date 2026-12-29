@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UNV → UNX Dönüşüm</title>
+  <link rel="stylesheet" href="app.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2314213d'/%3E%3Cpath d='M3 8h8M8 5l3 3-3 3' stroke='%237fb4ea' stroke-width='2' fill='none'/%3E%3C/svg%3E">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">UNV<span class="arrow">→</span>UNX</span><span class="brand-sub">Web Intelligence veri kaynağı dönüşümü</span></div>
+    <div class="topbar-right">
+      <span id="jobPill" class="pill pill-idle">Boşta</span>
+      <span id="userName" class="user"></span>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button data-tab="run" class="active">Çalıştır</button>
+    <button data-tab="live">Canlı izleme</button>
+    <button data-tab="history">Geçmiş</button>
+    <button data-tab="mapping">Eşleme dosyası</button>
+  </nav>
+
+  <main>
+    <div id="denied" class="card hidden">
+      <h2>Erişim yetkiniz yok</h2>
+      <p id="deniedText"></p>
+    </div>
+
+    <!-- ===== Run ===== -->
+    <section id="tab-run" class="tab">
+      <div id="runBusy" class="notice notice-warn hidden"></div>
+
+      <div class="card">
+        <h2><span class="step">1</span> Klasörler</h2>
+        <p class="muted">Seçilen klasörler alt klasörleriyle birlikte taranır. Aynı rapor birden fazla klasörde olsa da bir kez işlenir.</p>
+        <div class="row">
+          <input id="folderIdInput" type="text" inputmode="numeric" placeholder="Klasör SI_ID, ör. 12345" autocomplete="off">
+          <button id="folderAddBtn" class="btn">Ekle</button>
+          <button id="treeToggleBtn" class="btn btn-ghost">Klasör ağacından seç</button>
+        </div>
+        <div id="folderMsg" class="field-msg"></div>
+        <div id="folderChips" class="chips"></div>
+        <div id="treePanel" class="tree-panel hidden">
+          <div class="tree-head"><span>CMS klasörleri</span><span class="muted small">Klasör adına tıklayarak açın, "Ekle" ile seçin</span></div>
+          <ul id="tree" class="tree"></ul>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2><span class="step">2</span> İşlem</h2>
+        <div class="modes">
+          <label class="mode">
+            <input type="radio" name="mode" value="dry" checked>
+            <span class="mode-body"><strong>Kontrol (DryRun)</strong><span>Raporları yalnızca okur; hiçbir rapor değişmez. Dönüşecekleri, dönüşmüş olanları, Excel'de olmayan kaynakları ve custom SQL'leri listeler.</span></span>
+          </label>
+          <label class="mode mode-danger">
+            <input type="radio" name="mode" value="convert">
+            <span class="mode-body"><strong>Dönüştür</strong><span>Eşleşen raporların veri kaynağını UNX'e çevirip kaydeder. Raporlar değişir.</span></span>
+          </label>
+        </div>
+        <label id="verifyRow" class="check hidden"><input type="checkbox" id="verifyAfterSave"> Kaydettikten sonra raporu yeniden okuyup doğrula (VerifyAfterSave). Daha yavaş; sorunlu raporları incelerken kullanın.</label>
+      </div>
+
+      <div class="card">
+        <h2><span class="step">3</span> Eşleme dosyası</h2>
+        <div id="runMapping" class="muted">Yükleniyor…</div>
+      </div>
+
+      <div class="actions">
+        <button id="startBtn" class="btn btn-primary btn-lg">Kontrolü başlat</button>
+        <span id="startMsg" class="field-msg"></span>
+      </div>
+    </section>
+
+    <!-- ===== Live ===== -->
+    <section id="tab-live" class="tab hidden">
+      <div id="liveEmpty" class="card">
+        <h2>Şu anda çalışan iş yok</h2>
+        <p class="muted">Yeni bir iş "Çalıştır" sekmesinden başlatılır. Önceki işlerin sonuçları "Geçmiş" sekmesinde.</p>
+      </div>
+      <div id="liveJob" class="hidden">
+        <div class="card">
+          <div class="job-head">
+            <div>
+              <div class="job-title"><span id="liveMode" class="badge"></span> <span id="liveTitle"></span></div>
+              <div id="liveMeta" class="muted small"></div>
+            </div>
+            <button id="stopBtn" class="btn btn-danger">Durdur</button>
+          </div>
+          <div class="progress"><div id="liveBar" class="progress-bar"></div></div>
+          <div class="progress-text"><span id="livePhase"></span><span id="liveCount"></span></div>
+          <div id="liveTiles" class="tiles"></div>
+        </div>
+        <div class="card">
+          <div class="log-head">
+            <h2>Log</h2>
+            <div class="row">
+              <label class="check small"><input type="checkbox" id="logProblems"> Yalnızca uyarı ve hatalar</label>
+              <label class="check small"><input type="checkbox" id="logFollow" checked> Otomatik kaydır</label>
+            </div>
+          </div>
+          <div id="logBox" class="log"></div>
+        </div>
+      </div>
+      <div id="liveDone" class="notice notice-ok hidden"></div>
+    </section>
+
+    <!-- ===== History ===== -->
+    <section id="tab-history" class="tab hidden">
+      <div class="card">
+        <div class="card-head"><h2>Çalıştırma geçmişi</h2><button id="historyRefresh" class="btn btn-ghost">Yenile</button></div>
+        <div class="table-wrap">
+          <table class="table" id="historyTable">
+            <thead><tr><th>Başlangıç</th><th>Kullanıcı</th><th>İşlem</th><th>Klasörler</th><th>Durum</th><th>Sonuç</th><th>Süre</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="jobDetail" class="card hidden">
+        <div class="card-head">
+          <div><h2 id="detailTitle"></h2><div id="detailMeta" class="muted small"></div></div>
+          <div class="row">
+            <a id="dlReport" class="btn">Raporu indir (Excel/CSV)</a>
+            <a id="dlLog" class="btn btn-ghost">Log</a>
+            <a id="dlMapping" class="btn btn-ghost">Kullanılan eşleme dosyası</a>
+          </div>
+        </div>
+        <div id="detailError" class="notice notice-err hidden"></div>
+        <div id="detailTiles" class="tiles"></div>
+        <div class="row filters">
+          <input id="resultSearch" type="search" placeholder="Rapor adı, CUID, ID veya ayrıntıda ara">
+          <label class="check small"><input type="checkbox" id="resultCustom"> Yalnızca custom SQL</label>
+        </div>
+        <div id="statusChips" class="chips"></div>
+        <div class="table-wrap">
+          <table class="table table-results" id="resultTable">
+            <thead><tr><th>ID</th><th>Rapor</th><th>Durum</th><th>Custom SQL</th><th>Ayrıntı</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div id="resultMore" class="muted small"></div>
+      </div>
+
+      <div class="card">
+        <details>
+          <summary><strong>Denetim kaydı</strong> <span class="muted small">kim, ne zaman, ne yaptı</span></summary>
+          <div class="table-wrap">
+            <table class="table" id="auditTable"><thead><tr><th>Zaman</th><th>Kullanıcı</th><th>İşlem</th><th>Ayrıntı</th></tr></thead><tbody></tbody></table>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- ===== Mapping ===== -->
+    <section id="tab-mapping" class="tab hidden">
+      <div class="card">
+        <h2>Etkin eşleme dosyası</h2>
+        <div id="mapCurrent" class="muted">Yükleniyor…</div>
+      </div>
+
+      <div class="card">
+        <h2>Yeni dosya yükle</h2>
+        <p class="muted">İlk sayfada <code>Source UNV ID</code> ve <code>Target UNX ID</code> başlıkları olmalı. Dosya önce kontrol edilir; hatasızsa "Etkinleştir" ile kullanıma alınır. Önceki dosya geçmişte saklanır, çalışan bir iş kendi kopyasını kullanır.</p>
+        <div class="row">
+          <input id="mapFile" type="file" accept=".xlsx,.xls">
+          <button id="mapActivate" class="btn btn-primary" disabled>Etkinleştir</button>
+        </div>
+        <div id="mapValidation"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Eşlemeler</h2><input id="mapSearch" type="search" placeholder="UNV veya UNX ID ara"></div>
+        <div class="table-wrap">
+          <table class="table" id="mapTable"><thead><tr><th>#</th><th>Source UNV ID</th><th>Target UNX ID</th></tr></thead><tbody></tbody></table>
+        </div>
+        <div id="mapMore" class="muted small"></div>
+      </div>
+
+      <div class="card">
+        <h2>Yüklenen sürümler</h2>
+        <div class="table-wrap">
+          <table class="table" id="mapHistory"><thead><tr><th>Yüklenme</th><th>Kullanıcı</th><th>Dosya</th><th>Satır</th><th></th></tr></thead><tbody></tbody></table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="confirmDialog">
+    <form method="dialog" class="dialog">
+      <h2 id="confirmTitle"></h2>
+      <div id="confirmBody"></div>
+      <div id="confirmTypeRow" class="hidden">
+        <label><span>Onaylamak için <strong>DÖNÜŞTÜR</strong> yazın</span><input id="confirmType" type="text" autocomplete="off"></label>
+      </div>
+      <div class="dialog-actions">
+        <button value="cancel" class="btn btn-ghost">Vazgeç</button>
+        <button id="confirmOk" value="ok" class="btn btn-primary">Onayla</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

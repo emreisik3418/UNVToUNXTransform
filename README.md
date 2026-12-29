@@ -109,3 +109,7 @@ If you still see the connection-limit error after this fix:
 - Check the WebI Processing Server's `Maximum Connections` setting in the CMC (Servers > your WIPS) - it may be set low for your document volume.
 - Lower `MaxParallelism` in `appsettings.json` so fewer documents are open at once during the scan.
 - Sessions from a *previous* run that crashed before this fix may still be lingering on the server; they'll clear on their own after the WIPS idle timeout, or can be recycled by restarting the WebI Processing Server in the CMC.
+
+## Web front end
+
+`Web/` contains an ASP.NET Core front end (IIS, Windows authentication, AD group access) that runs the same migration code from the browser: folder selection, dry run / conversion, live progress with stop, run history with reports, and mapping file upload with validation. See [Web/README.md](Web/README.md) for installation (Turkish). The console application keeps working unchanged.

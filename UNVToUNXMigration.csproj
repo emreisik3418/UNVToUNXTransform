@@ -7,6 +7,14 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <!-- The web front end lives in its own project below this folder. -->
+  <ItemGroup>
+    <Compile Remove="Web\**" />
+    <Content Remove="Web\**" />
+    <None Remove="Web\**" />
+    <EmbeddedResource Remove="Web\**" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Update="appsettings.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

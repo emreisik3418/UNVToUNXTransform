@@ -134,6 +134,44 @@ public class DocumentService : IDocumentService
         return result;
     }
 
+    public async Task<List<CmsEntry>> ListSubfoldersAsync(int parentFolderId)
+    {
+        var query = new CmsQueryRequest
+        {
+            Query = $"SELECT SI_ID, SI_NAME, SI_CUID, SI_KIND FROM CI_INFOOBJECTS WHERE SI_KIND = 'Folder' AND SI_PARENTID = {parentFolderId}"
+        };
+        int pageSize = _config.CmsQueryPageSize > 0 ? _config.CmsQueryPageSize : 200;
+        var folders = new List<CmsEntry>();
+        for (int page = 1; ; page++)
+        {
+            int currentPage = page;
+            var response = await ExecuteWithSessionRetryAsync(() =>
+                _httpClient.PostAsJsonAsync<CmsQueryResponse>($"v1/cmsquery?page={currentPage}&pagesize={pageSize}", query));
+            var entries = response?.Entries;
+            if (entries == null || entries.Count == 0)
+            {
+                break;
+            }
+            folders.AddRange(entries);
+            if (entries.Count < pageSize)
+            {
+                break;
+            }
+        }
+        return folders.OrderBy(f => f.SiName, StringComparer.CurrentCultureIgnoreCase).ToList();
+    }
+
+    public async Task<CmsEntry?> GetFolderAsync(int folderId)
+    {
+        var query = new CmsQueryRequest
+        {
+            Query = $"SELECT SI_ID, SI_NAME, SI_CUID, SI_KIND FROM CI_INFOOBJECTS WHERE SI_KIND = 'Folder' AND SI_ID = {folderId}"
+        };
+        var response = await ExecuteWithSessionRetryAsync(() =>
+            _httpClient.PostAsJsonAsync<CmsQueryResponse>("v1/cmsquery?page=1&pagesize=10", query));
+        return response?.Entries?.FirstOrDefault();
+    }
+
     private async Task<List<CmsEntry>> QueryWebiDocumentsAsync(int? folderId)
     {
         // SI_INSTANCE = 0: the document itself, not scheduled instances.

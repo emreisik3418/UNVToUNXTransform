@@ -25,6 +25,7 @@ public class MigrationService : IMigrationService
     private readonly ILogger _logger;
     private readonly SapBoConfiguration _config;
     private readonly ApplicationConfiguration _appConfig;
+    private readonly MigrationProgress _progress;
 
     private int _closeFailures;
     private int _startedCount;
@@ -34,8 +35,9 @@ public class MigrationService : IMigrationService
     private HashSet<string> _targetIds = new(StringComparer.Ordinal);
 
     public MigrationService(IDocumentService docService, IAuthenticationService authService, ILogger logger,
-        IOptions<SapBoConfiguration> config, IOptions<ApplicationConfiguration> appConfig)
+        IOptions<SapBoConfiguration> config, IOptions<ApplicationConfiguration> appConfig, MigrationProgress progress)
     {
+        _progress = progress;
         _docService = docService;
         _authService = authService;
         _logger = logger;
@@ -43,8 +45,9 @@ public class MigrationService : IMigrationService
         _appConfig = appConfig.Value;
     }
 
-    public async Task RunAsync(IReadOnlyList<DataSourceMapping> mappings)
+    public async Task RunAsync(IReadOnlyList<DataSourceMapping> mappings, CancellationToken cancellationToken = default)
     {
+        _progress.Phase = "Listing documents";
         var lookup = BuildLookup(mappings);
         if (lookup.Count == 0)
         {
@@ -74,16 +77,36 @@ public class MigrationService : IMigrationService
         _closeFailures = 0;
         _startedCount = 0;
         _totalCount = entries.Count;
+        _progress.Total = entries.Count;
+        bool stopped = false;
 
         for (int b = 0; b < totalBatches; b++)
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                stopped = true;
+                break;
+            }
+
             var batch = entries.Skip(b * batchSize).Take(batchSize).ToList();
+            _progress.Phase = $"Batch {b + 1}/{totalBatches}";
             _logger.LogInformation("--------------------------------------------------");
             _logger.LogInformation($"Batch {b + 1}/{totalBatches} (documents {b * batchSize + 1} to {b * batchSize + batch.Count})");
 
             var batchResults = new ConcurrentBag<DocumentResult>();
             await ForEachParallelAsync(batch, maxParallelism, async entry =>
-                batchResults.Add(await ProcessDocumentAsync(entry, lookup)));
+            {
+                // Checked before a document is opened, never in the middle of one,
+                // so a stop never leaves a document half converted.
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                _progress.MarkStarted();
+                var r = await ProcessDocumentAsync(entry, lookup);
+                batchResults.Add(r);
+                Publish(r);
+            });
             foreach (var r in batchResults)
             {
                 results.Add(r);
@@ -108,17 +131,38 @@ public class MigrationService : IMigrationService
             if (toVerify.Count > 0)
             {
                 _logger.LogInformation($"Verifying {toVerify.Count} saved document(s) in a new session...");
-                await ForEachParallelAsync(toVerify, maxParallelism, VerifyDocumentAsync);
+                _progress.Phase = $"Verifying batch {b + 1}/{totalBatches}";
+                await ForEachParallelAsync(toVerify, maxParallelism, async r =>
+                {
+                    await VerifyDocumentAsync(r);
+                    Publish(r);
+                });
             }
+        }
+
+        if (stopped || cancellationToken.IsCancellationRequested)
+        {
+            int notStarted = entries.Count - results.Count;
+            _logger.LogWarning($"STOPPED by user: {notStarted} document(s) were not processed. Documents in progress were finished.");
         }
 
         if (_appConfig.DryRun)
         {
+            _progress.Phase = "Describing sources";
             await DescribeOtherSourcesAsync(results.ToList());
+            foreach (var r in results)
+            {
+                Publish(r);
+            }
         }
 
+        _progress.Phase = "Writing report";
         WriteSummary(results.ToList());
     }
+
+    private void Publish(DocumentResult r) =>
+        _progress.Report(new DocumentOutcome(r.DocumentId, r.DocumentCuid, r.DocumentName, r.Status.ToString(),
+            DescribeCustomSql(r), r.Details ?? string.Empty));
 
     /// <summary>
     /// DryRun only: adds name and type of every source that is not in the Excel
@@ -579,6 +623,7 @@ public class MigrationService : IMigrationService
             }
             // UTF-8 with BOM so Excel shows Turkish characters correctly.
             File.WriteAllText(path, sb.ToString(), new UTF8Encoding(true));
+            _progress.ReportPath = path;
             _logger.LogInformation($"Report written to: {path}");
         }
         catch (Exception ex)

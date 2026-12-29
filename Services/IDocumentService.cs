@@ -10,6 +10,12 @@ public interface IDocumentService
     /// </summary>
     Task<List<CmsEntry>> ListWebiDocumentsAsync();
 
+    /// <summary>Folders directly below a folder, sorted by name.</summary>
+    Task<List<CmsEntry>> ListSubfoldersAsync(int parentFolderId);
+
+    /// <summary>A folder by SI_ID, or null if there is none (or no right to see it).</summary>
+    Task<CmsEntry?> GetFolderAsync(int folderId);
+
     /// <summary>
     /// Looks up the SI_ID of universes by CUID. Documents report their source as
     /// an SI_ID, while the Excel file may list targets by CUID.

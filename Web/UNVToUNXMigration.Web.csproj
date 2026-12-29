@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    Web front end for the migration tool. It compiles the same core source files
+    as the console application (Configuration, Infrastructure, Models, Services)
+    instead of referencing the console project, so both always run identical
+    migration code and the console's appsettings.json is not copied in here.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>UNVToUNXMigration.Web</RootNamespace>
+    <AssemblyName>UNVToUNXMigration.Web</AssemblyName>
+  </PropertyGroup>
+
+  <!-- The core has its own ILogger; keep Microsoft's out of the implicit usings. -->
+  <ItemGroup>
+    <Using Remove="Microsoft.Extensions.Logging" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Configuration\**\*.cs;..\Infrastructure\**\*.cs;..\Models\**\*.cs;..\Services\**\*.cs" LinkBase="Core" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ExcelDataReader" Version="3.8.0" />
+    <PackageReference Include="ExcelDataReader.DataSet" Version="3.8.0" />
+  </ItemGroup>
+
+</Project>
