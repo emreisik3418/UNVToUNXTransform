@@ -116,7 +116,8 @@ function confirmDialog({ title, body, okText, danger, typeWord }) {
 // ---------------------------------------------------------------------------
 // State, navigation
 // ---------------------------------------------------------------------------
-const state = { me: null, folders: new Map(), currentTab: 'run', mapping: null, running: null, logSeq: 0, lastJobId: null };
+const state = { me: null, env: null, folders: new Map(), lastRun: null, currentTab: 'run', mapping: null, mappingVersions: [], running: null, logSeq: 0, lastJobId: null };
+const envParam = () => `env=${encodeURIComponent(state.env || '')}`;
 
 function showTab(name) {
   state.currentTab = name;
@@ -147,33 +148,103 @@ function renderFolderChips() {
       el('button', { title: 'Kaldır', onclick: () => { state.folders.delete(id); renderFolderChips(); } }, '×')));
   }
   if (state.folders.size === 0) box.append(el('span', { class: 'muted small' }, 'Henüz klasör seçilmedi.'));
+  $('folderClearBtn').classList.toggle('hidden', state.folders.size === 0);
+  $('folderClearBtn').textContent = `Tümünü temizle (${state.folders.size})`;
+  renderRestore();
 }
 
-async function addFolder(id, knownName) {
+/** Offers the folders of the last started job again, e.g. for a check after a conversion. */
+function renderRestore() {
+  const box = $('folderRestore');
+  const last = state.lastRun;
+  const show = last && last.env === state.env && state.folders.size === 0 && last.folders.size > 0;
+  box.classList.toggle('hidden', !show);
+  if (!show) return;
+  const names = [...last.folders.values()];
+  box.replaceChildren('Son başlatılan işin klasörleri: ', names.slice(0, 5).join(', ') + (names.length > 5 ? ` ve ${names.length - 5} klasör daha` : ''), ' · ',
+    el('a', { href: '#', onclick: (e) => { e.preventDefault(); for (const [id, n] of last.folders) state.folders.set(id, n); renderFolderChips(); } }, 'Geri yükle'));
+}
+
+function setFolderMsg(text, cls) {
   const msg = $('folderMsg');
-  msg.className = 'field-msg';
-  if (!Number.isInteger(id) || id <= 0) { msg.textContent = 'Klasör ID bir sayı olmalı.'; msg.className = 'field-msg err'; return; }
-  if (state.folders.has(id)) { msg.textContent = 'Bu klasör zaten seçili.'; return; }
-  if (knownName) { state.folders.set(id, knownName); renderFolderChips(); msg.textContent = ''; return; }
-  msg.textContent = 'Klasör kontrol ediliyor…';
+  msg.textContent = text;
+  msg.className = 'field-msg' + (cls ? ' ' + cls : '');
+}
+
+/** Adds one or many folder IDs. Any text works: 1234, "6789"; 4321 or one per line. */
+async function addFolders(text) {
+  const ids = [...new Set((text.match(/[0-9]+/g) || []).map(Number).filter((n) => n > 0))];
+  if (ids.length === 0) { setFolderMsg('Klasör ID bulunamadı. Sayıları virgül, boşluk veya satır ile ayırın.', 'err'); return; }
+  const already = ids.filter((id) => state.folders.has(id));
+  const toCheck = ids.filter((id) => !state.folders.has(id));
+  if (toCheck.length === 0) { setFolderMsg(`Hepsi zaten seçili (${already.length}).`); return; }
+
+  setFolderMsg(`${toCheck.length} klasör kontrol ediliyor…`);
+  $('folderAddBtn').disabled = true;
   try {
-    const f = await api(`/folders/${id}`);
-    state.folders.set(id, f.name);
+    const r = await api(`/folders/lookup?${envParam()}&ids=${toCheck.join(',')}`);
+    for (const f of r.found) state.folders.set(f.id, f.name);
     renderFolderChips();
-    msg.textContent = `Eklendi: ${f.name}`;
-    msg.className = 'field-msg ok';
-    $('folderIdInput').value = '';
+    const parts = [`${r.found.length} klasör eklendi.`];
+    if (already.length) parts.push(`Zaten seçili: ${already.length}.`);
+    if (r.missing.length) parts.push(`Bulunamadı ya da servis hesabı göremiyor: ${r.missing.join(', ')}`);
+    setFolderMsg(parts.join(' '), r.missing.length ? 'err' : 'ok');
+    // Keep only the IDs that were not found, so they can be corrected.
+    $('folderIdInput').value = r.missing.join(', ');
   } catch (e) {
-    msg.textContent = e.message;
-    msg.className = 'field-msg err';
+    setFolderMsg(e.message, 'err');
+  } finally {
+    $('folderAddBtn').disabled = false;
   }
 }
 
-$('folderAddBtn').addEventListener('click', () => {
-  const raw = $('folderIdInput').value.trim();
-  for (const part of raw.split(/[\s,;]+/).filter(Boolean)) addFolder(Number(part));
+function addKnownFolder(id, name) {
+  if (state.folders.has(id)) { setFolderMsg('Bu klasör zaten seçili.'); return; }
+  state.folders.set(id, name);
+  renderFolderChips();
+  setFolderMsg(`Eklendi: ${name}`, 'ok');
+}
+
+$('folderAddBtn').addEventListener('click', () => addFolders($('folderIdInput').value));
+$('folderIdInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || !e.shiftKey && !$('folderIdInput').value.includes('\n'))) { e.preventDefault(); $('folderAddBtn').click(); }
 });
-$('folderIdInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('folderAddBtn').click(); });
+$('folderClearBtn').addEventListener('click', () => { state.folders.clear(); renderFolderChips(); setFolderMsg(''); });
+
+// Environment
+function renderEnvironments() {
+  const envs = state.me.environments;
+  const sel = $('envSelect');
+  sel.replaceChildren(...envs.map((e) => el('option', { value: e.name }, e.name)));
+  sel.disabled = envs.length < 2;
+  state.env = envs.length ? envs[0].name : null;
+  try { const saved = localStorage.getItem('unv.env'); if (envs.some((e) => e.name === saved)) state.env = saved; } catch { /* storage unavailable */ }
+  sel.value = state.env;
+  showEnvHost();
+}
+function showEnvHost() {
+  const e = state.me.environments.find((x) => x.name === state.env);
+  $('envHost').textContent = e && e.host ? `CMS: ${e.host}` : '';
+}
+$('envSelect').addEventListener('change', async () => {
+  const next = $('envSelect').value;
+  if (state.folders.size > 0) {
+    const ok = await confirmDialog({
+      title: 'Ortamı değiştir',
+      body: el('p', {}, `Klasör ID'leri ortama özeldir. "${next}" ortamına geçince seçili ${state.folders.size} klasör temizlenecek.`),
+      okText: 'Evet, değiştir',
+    });
+    if (!ok) { $('envSelect').value = state.env; return; }
+  }
+  state.env = next;
+  try { localStorage.setItem('unv.env', next); } catch { /* storage unavailable */ }
+  state.folders.clear();
+  renderFolderChips();
+  setFolderMsg('');
+  $('tree').replaceChildren();
+  if (!$('treePanel').classList.contains('hidden')) loadTreeLevel($('tree'), state.me.rootFolderId);
+  showEnvHost();
+});
 
 // Folder tree, loaded one level at a time.
 $('treeToggleBtn').addEventListener('click', () => {
@@ -187,7 +258,7 @@ $('treeToggleBtn').addEventListener('click', () => {
 async function loadTreeLevel(ul, parentId) {
   ul.replaceChildren(el('li', { class: 'state' }, 'Yükleniyor…'));
   try {
-    const folders = await api(`/folders?parent=${parentId}`);
+    const folders = await api(`/folders?${envParam()}&parent=${parentId}`);
     ul.replaceChildren();
     if (folders.length === 0) ul.append(el('li', { class: 'state' }, 'Alt klasör yok'));
     for (const f of folders) {
@@ -203,7 +274,7 @@ async function loadTreeLevel(ul, parentId) {
         el('div', { class: 'node' }, twisty,
           el('span', { class: 'name', onclick: toggle }, f.name),
           el('span', { class: 'fid' }, `#${f.id}`),
-          el('button', { class: 'btn add', onclick: () => addFolder(f.id, f.name) }, 'Ekle')),
+          el('button', { class: 'btn add', onclick: () => addKnownFolder(f.id, f.name) }, 'Ekle')),
         children));
     }
   } catch (e) {
@@ -221,49 +292,79 @@ for (const r of document.querySelectorAll('input[name=mode]')) {
   });
 }
 
+const mappingLabel = (v, activeVersion) =>
+  `${v.originalName} · ${fmtDate(v.uploadedAt)} · ${v.rows} satır · ${v.uploadedBy}${v.version === activeVersion ? ' (etkin)' : ''}`;
+
 async function loadRunMapping() {
+  const sel = $('mappingSelect');
+  const box = $('runMapping');
   try {
     const m = await api('/mapping');
     state.mapping = m.current;
-    const box = $('runMapping');
-    if (!m.current) {
-      box.replaceChildren(el('span', { class: 'field-msg err' }, 'Etkin eşleme dosyası yok. '), el('a', { href: '#', onclick: (e) => { e.preventDefault(); showTab('mapping'); } }, 'Eşleme dosyası yükleyin'));
-    } else {
-      box.replaceChildren(el('dl', { class: 'kv' },
-        el('dt', {}, 'Dosya'), el('dd', {}, m.current.originalName),
-        el('dt', {}, 'Satır'), el('dd', {}, m.current.rows),
-        el('dt', {}, 'Yükleyen'), el('dd', {}, `${m.current.uploadedBy}, ${fmtDate(m.current.uploadedAt)}`)));
+    const active = m.current ? m.current.version : null;
+    // Newest first; older data may lack the active version in history, so add it.
+    const versions = [...m.history];
+    if (m.current && !versions.some((v) => v.version === active)) versions.unshift(m.current);
+    state.mappingVersions = versions;
+    const previous = sel.value;
+    sel.replaceChildren(...versions.map((v) => el('option', { value: v.version }, mappingLabel(v, active))));
+    sel.classList.toggle('hidden', versions.length === 0);
+    if (versions.length === 0) {
+      box.replaceChildren(el('span', { class: 'field-msg err' }, 'Eşleme dosyası yok. '), el('a', { href: '#', onclick: (e) => { e.preventDefault(); showTab('mapping'); } }, 'Eşleme dosyası yükleyin'));
+      return;
     }
+    sel.value = versions.some((v) => v.version === previous) ? previous : (active || versions[0].version);
+    showMappingHint();
   } catch (e) {
-    $('runMapping').textContent = e.message;
+    box.textContent = e.message;
   }
 }
+function selectedMapping() { return state.mappingVersions.find((v) => v.version === $('mappingSelect').value) || null; }
+function showMappingHint() {
+  const v = selectedMapping();
+  const active = state.mapping && v && v.version === state.mapping.version;
+  $('runMapping').replaceChildren(active
+    ? 'Etkin sürüm seçili. Bu çalıştırma için başka bir sürüm seçebilirsiniz; etkin sürüm değişmez.'
+    : el('span', { class: 'field-msg' }, 'Etkin olmayan bir sürüm seçili; yalnızca bu çalıştırmada kullanılacak.'));
+}
+$('mappingSelect').addEventListener('change', showMappingHint);
 
 $('startBtn').addEventListener('click', async () => {
   const msg = $('startMsg');
   msg.textContent = '';
   msg.className = 'field-msg';
   if (state.folders.size === 0) { msg.textContent = 'En az bir klasör seçin.'; msg.className = 'field-msg err'; return; }
-  if (!state.mapping) { msg.textContent = 'Önce eşleme dosyası yükleyin.'; msg.className = 'field-msg err'; return; }
+  const mapping = selectedMapping();
+  if (!mapping) { msg.textContent = 'Önce eşleme dosyası yükleyin.'; msg.className = 'field-msg err'; return; }
 
   const dry = selectedMode() === 'dry';
   const verify = !dry && $('verifyAfterSave').checked;
-  const folderList = el('ul', {}, [...state.folders].map(([id, n]) => el('li', {}, `${n} (#${id})`)));
+  const names = [...state.folders].map(([id, n]) => `${n} (#${id})`);
+  const folderList = el('ul', {}, names.slice(0, 15).map((t) => el('li', {}, t)),
+    names.length > 15 ? el('li', { class: 'muted' }, `ve ${names.length - 15} klasör daha`) : null);
+  const facts = el('dl', { class: 'kv' },
+    el('dt', {}, 'Ortam'), el('dd', {}, state.env),
+    el('dt', {}, 'Eşleme'), el('dd', {}, mappingLabel(mapping, state.mapping && state.mapping.version)),
+    verify ? [el('dt', {}, 'Doğrulama'), el('dd', {}, 'Kaydettikten sonra yeniden okunacak')] : null);
   const body = dry
-    ? [el('p', {}, 'Aşağıdaki klasörlerde kontrol (DryRun) başlatılacak. Hiçbir rapor değişmez.'), folderList,
-       el('p', { class: 'muted small' }, `Eşleme dosyası: ${state.mapping.originalName}`)]
+    ? [el('p', {}, `Şu ${names.length} klasörde kontrol (DryRun) başlatılacak. Hiçbir rapor değişmez.`), folderList, facts]
     : [el('div', { class: 'notice notice-err' }, el('strong', {}, 'Raporlar değiştirilecek. '),
          'Eşleşen raporların veri kaynağı UNX olarak kaydedilir. Bu uygulama yedek almaz; başlamadan önce klasörün yedeğini (ör. LCMBIAR) aldığınızdan emin olun.'),
-       folderList,
-       el('p', { class: 'muted small' }, `Eşleme dosyası: ${state.mapping.originalName}${verify ? ' · Kaydettikten sonra doğrulanacak' : ''}`)];
+       el('p', {}, `${names.length} klasör:`), folderList, facts,
+       el('p', {}, el('strong', {}, 'Dönüştürmeyi başlatmak istiyor musunuz?'))];
   const ok = await confirmDialog({
     title: dry ? 'Kontrolü başlat' : 'Dönüştürmeyi başlat',
-    body, okText: dry ? 'Başlat' : 'Dönüştür', danger: !dry, typeWord: dry ? null : 'DÖNÜŞTÜR',
+    body, okText: dry ? 'Başlat' : 'Evet, dönüştür', danger: !dry,
   });
   if (!ok) return;
 
   try {
-    await api('/jobs', { method: 'POST', json: { dryRun: dry, verifyAfterSave: verify, folderIds: [...state.folders.keys()] } });
+    await api('/jobs', { method: 'POST', json: { dryRun: dry, verifyAfterSave: verify, folderIds: [...state.folders.keys()], environment: state.env, mappingVersion: mapping.version } });
+    // A new run starts with an empty selection; the folders can be restored with one click.
+    state.lastRun = { env: state.env, folders: new Map(state.folders) };
+    state.folders.clear();
+    renderFolderChips();
+    setFolderMsg('');
     state.logSeq = 0;
     $('logBox').replaceChildren();
     showTab('live');
@@ -353,7 +454,7 @@ function renderLive(data) {
   $('liveJob').classList.remove('hidden');
   $('liveMode').replaceWith(Object.assign(modeBadge(job.dryRun), { id: 'liveMode' }));
   $('liveTitle').textContent = job.folderNames.join(', ');
-  $('liveMeta').textContent = `Başlatan: ${job.startedBy} · ${fmtDate(job.startedAt)} · Süre: ${fmtDuration(job.startedAt, job.finishedAt)} · Eşleme: ${job.mappingName}` +
+  $('liveMeta').textContent = `Ortam: ${job.environment || '—'} · Başlatan: ${job.startedBy} · ${fmtDate(job.startedAt)} · Süre: ${fmtDuration(job.startedAt, job.finishedAt)} · Eşleme: ${job.mappingName}` +
     (job.verifyAfterSave ? ' · Doğrulama açık' : '');
   $('stopBtn').classList.toggle('hidden', finished);
   $('stopBtn').disabled = data.stopping;
@@ -419,18 +520,18 @@ async function loadHistory() {
   try {
     const jobs = await api('/jobs');
     tbody.replaceChildren();
-    if (jobs.length === 0) tbody.append(el('tr', {}, el('td', { colspan: 7, class: 'muted' }, 'Henüz çalıştırma yok.')));
+    if (jobs.length === 0) tbody.append(el('tr', {}, el('td', { colspan: 8, class: 'muted' }, 'Henüz çalıştırma yok.')));
     for (const j of jobs) {
       const summary = Object.entries(j.counts || {}).filter(([k]) => k !== 'NoMatch')
         .map(([k, v]) => `${statusInfo(k).tr}: ${v}`).join(' · ');
       tbody.append(el('tr', { 'data-id': j.id, onclick: () => openJob(j.id) },
-        el('td', {}, fmtDate(j.startedAt)), el('td', {}, j.startedBy), el('td', {}, modeBadge(j.dryRun)),
+        el('td', {}, fmtDate(j.startedAt)), el('td', {}, j.startedBy), el('td', {}, j.environment || '—'), el('td', {}, modeBadge(j.dryRun)),
         el('td', {}, j.folderNames.join(', ')), el('td', {}, jobBadge(j.status)),
         el('td', { class: 'small' }, j.status === 'Running' || j.status === 'Interrupted' || j.status === 'Failed' && !j.total ? '' : `${j.total} rapor${summary ? ' · ' + summary : ''}`),
         el('td', {}, j.finishedAt || j.status === 'Running' ? fmtDuration(j.startedAt, j.finishedAt) : '—')));
     }
   } catch (e) {
-    tbody.replaceChildren(el('tr', {}, el('td', { colspan: 7 }, e.message)));
+    tbody.replaceChildren(el('tr', {}, el('td', { colspan: 8 }, e.message)));
   }
   loadAudit();
 }
@@ -448,7 +549,7 @@ async function openJob(id) {
   detail.shown = 300;
   $('jobDetail').classList.remove('hidden');
   $('detailTitle').replaceChildren(modeBadge(j.dryRun), ' ', j.folderNames.join(', '), ' ', jobBadge(j.status));
-  $('detailMeta').textContent = `Başlatan: ${j.startedBy} · ${fmtDate(j.startedAt)} → ${j.finishedAt ? `${fmtDate(j.finishedAt)} (${fmtDuration(j.startedAt, j.finishedAt)})` : '—'} · Klasör ID: ${j.folderIds.join(', ')} · Eşleme: ${j.mappingName}` +
+  $('detailMeta').textContent = `Ortam: ${j.environment || '—'}${j.environmentHost ? ` (${j.environmentHost})` : ''} · Başlatan: ${j.startedBy} · ${fmtDate(j.startedAt)} → ${j.finishedAt ? `${fmtDate(j.finishedAt)} (${fmtDuration(j.startedAt, j.finishedAt)})` : '—'} · Klasör ID: ${j.folderIds.join(', ')} · Eşleme: ${j.mappingName} (${j.mappingVersion})` +
     (j.stoppedBy ? ` · Durduran: ${j.stoppedBy}` : '');
   const err = $('detailError');
   err.classList.toggle('hidden', !j.error);
@@ -549,7 +650,7 @@ async function loadMapping() {
     hist.replaceChildren();
     if (m.history.length === 0) hist.append(el('tr', {}, el('td', { colspan: 5, class: 'muted' }, 'Kayıt yok.')));
     for (const h of m.history) {
-      hist.append(el('tr', {}, el('td', {}, fmtDate(h.uploadedAt)), el('td', {}, h.uploadedBy), el('td', {}, h.originalName),
+      hist.append(el('tr', {}, el('td', {}, fmtDate(h.uploadedAt)), el('td', {}, h.uploadedBy), el('td', {}, h.originalName, m.current && h.version === m.current.version ? el('span', { class: 'st st-ok', style: 'margin-left:8px' }, 'etkin') : null),
         el('td', {}, h.rows), el('td', {}, el('a', { href: `api/mapping/${h.version}/file` }, 'İndir'))));
     }
     renderMapRows();
@@ -639,6 +740,7 @@ $('mapActivate').addEventListener('click', async () => {
     showDenied(`${state.me.user} hesabı yetkili AD grubunda değil. Erişim için sistem yöneticinizle görüşün.`);
     return;
   }
+  renderEnvironments();
   renderFolderChips();
   loadRunMapping();
   pollLive();

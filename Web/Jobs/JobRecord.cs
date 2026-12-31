@@ -10,7 +10,9 @@ public static class JobStatus
     public const string Interrupted = "Interrupted";
 }
 
-public record JobRequest(bool DryRun, bool VerifyAfterSave, List<int> FolderIds);
+/// <param name="Environment">Name of the SAP BO environment; may be empty when only one is configured.</param>
+/// <param name="MappingVersion">Mapping file version to use; empty means the active one.</param>
+public record JobRequest(bool DryRun, bool VerifyAfterSave, List<int> FolderIds, string? Environment = null, string? MappingVersion = null);
 
 /// <summary>What is stored in job.json for every run.</summary>
 public class JobRecord
@@ -19,6 +21,8 @@ public class JobRecord
     public string StartedBy { get; set; } = "";
     public DateTimeOffset StartedAt { get; set; }
     public DateTimeOffset? FinishedAt { get; set; }
+    public string? Environment { get; set; }
+    public string? EnvironmentHost { get; set; }
     public bool DryRun { get; set; }
     public bool VerifyAfterSave { get; set; }
     public List<int> FolderIds { get; set; } = new();

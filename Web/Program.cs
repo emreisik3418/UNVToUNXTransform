@@ -40,6 +40,7 @@ builder.Services.AddAuthorization(options =>
     options.FallbackPolicy = options.GetPolicy(AllowedPolicy);
 });
 
+builder.Services.AddSingleton<EnvironmentRegistry>();
 builder.Services.AddSingleton<AuditLog>();
 builder.Services.AddSingleton<MappingStore>();
 builder.Services.AddSingleton<FolderBrowser>();
@@ -47,6 +48,12 @@ builder.Services.AddSingleton<JobManager>();
 
 var app = builder.Build();
 app.Services.GetRequiredService<JobManager>(); // marks jobs cut off by a restart as Interrupted
+var environments = app.Services.GetRequiredService<EnvironmentRegistry>(); // fails at start-up on a wrong "Environments" section
+
+IResult UnknownEnvironment(string? name) => Results.BadRequest(new
+{
+    error = string.IsNullOrWhiteSpace(name) ? "Bir ortam seçin." : $"'{name}' adlı ortam tanımlı değil."
+});
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -67,26 +74,30 @@ var changes = api.MapGroup("").AddEndpointFilter(async (context, next) =>
 
 // Reachable for every signed-in user, so the page can say who is signed in
 // and whether that account has access.
-api.MapGet("/me", (HttpContext ctx, IOptions<UNVToUNXMigration.Configuration.SapBoConfiguration> sap) =>
+api.MapGet("/me", (HttpContext ctx) =>
 {
     bool allowed = web.AllowedGroups.Any(g => ctx.User.IsInRole(g));
     return Results.Ok(new
     {
         user = UserOf(ctx),
         allowed,
-        maxParallelism = sap.Value.MaxParallelism,
-        batchSize = sap.Value.BatchSize,
         rootFolderId = web.RootFolderId,
-        maxUploadMegabytes = web.MaxUploadMegabytes
+        maxUploadMegabytes = web.MaxUploadMegabytes,
+        environments = environments.All.Select(e => new { name = e.Name, host = e.Host })
     });
 }).RequireAuthorization(p => p.RequireAuthenticatedUser());
 
 // --- Folders -------------------------------------------------------------------
-api.MapGet("/folders", async (int? parent, FolderBrowser folders) =>
+api.MapGet("/folders", async (int? parent, string? env, FolderBrowser folders) =>
 {
+    var environment = environments.Find(env);
+    if (environment == null)
+    {
+        return UnknownEnvironment(env);
+    }
     try
     {
-        return Results.Ok(await folders.ChildrenAsync(parent ?? web.RootFolderId));
+        return Results.Ok(await folders.ChildrenAsync(environment, parent ?? web.RootFolderId));
     }
     catch (Exception ex)
     {
@@ -94,11 +105,43 @@ api.MapGet("/folders", async (int? parent, FolderBrowser folders) =>
     }
 });
 
-api.MapGet("/folders/{id:int}", async (int id, FolderBrowser folders) =>
+// Many folder IDs at once (one BO session): ids=1234,6789
+api.MapGet("/folders/lookup", async (string? ids, string? env, FolderBrowser folders) =>
 {
+    var environment = environments.Find(env);
+    if (environment == null)
+    {
+        return UnknownEnvironment(env);
+    }
+    var parsed = Regex.Matches(ids ?? "", "[0-9]+").Select(m => int.TryParse(m.Value, out var i) ? i : 0).Where(i => i > 0).Distinct().ToList();
+    if (parsed.Count == 0)
+    {
+        return Results.BadRequest(new { error = "Geçerli bir klasör ID'si bulunamadı." });
+    }
+    if (parsed.Count > 500)
+    {
+        return Results.BadRequest(new { error = "Tek seferde en fazla 500 klasör eklenebilir." });
+    }
     try
     {
-        var folder = await folders.FolderAsync(id);
+        return Results.Ok(await folders.LookupAsync(environment, parsed));
+    }
+    catch (Exception ex)
+    {
+        return Results.Problem(ex.Message, statusCode: 502);
+    }
+});
+
+api.MapGet("/folders/{id:int}", async (int id, string? env, FolderBrowser folders) =>
+{
+    var environment = environments.Find(env);
+    if (environment == null)
+    {
+        return UnknownEnvironment(env);
+    }
+    try
+    {
+        var folder = await folders.FolderAsync(environment, id);
         return folder == null ? Results.NotFound(new { error = $"{id} numaralı klasör bulunamadı ya da servis hesabının görme yetkisi yok." }) : Results.Ok(folder);
     }
     catch (Exception ex)
@@ -183,26 +226,29 @@ changes.MapPost("/jobs", async (HttpContext ctx, JobRequest request, JobManager 
         return Results.BadRequest(new { error = "En az bir geçerli klasör ID'si seçin." });
     }
 
+    var environment = environments.Find(request.Environment);
+    if (environment == null)
+    {
+        return UnknownEnvironment(request.Environment);
+    }
+
     // Every folder must exist: a wrong ID would otherwise just find 0 documents.
-    var names = new List<string>();
+    List<string> names;
     try
     {
-        foreach (var id in ids)
+        var lookup = await folders.LookupAsync(environment, ids);
+        if (lookup.Missing.Count > 0)
         {
-            var folder = await folders.FolderAsync(id);
-            if (folder == null)
-            {
-                return Results.BadRequest(new { error = $"{id} numaralı klasör bulunamadı ya da servis hesabının görme yetkisi yok." });
-            }
-            names.Add(folder.Name);
+            return Results.BadRequest(new { error = $"'{environment.Name}' ortamında bulunamayan ya da servis hesabının göremediği klasör: {string.Join(", ", lookup.Missing)}" });
         }
+        names = ids.Select(i => lookup.Found.First(f => f.Id == i).Name).ToList();
     }
     catch (Exception ex)
     {
         return Results.Problem(ex.Message, statusCode: 502);
     }
 
-    var (job, error) = jobs.TryStart(request with { FolderIds = ids }, names, UserOf(ctx));
+    var (job, error) = jobs.TryStart(request with { FolderIds = ids }, environment, names, UserOf(ctx));
     return job == null ? Results.Conflict(new { error }) : Results.Ok(job.Record);
 });
 

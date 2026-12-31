@@ -17,6 +17,8 @@ Konsol uygulamasıyla **aynı dönüşüm kodunu** çalıştıran web arayüzü.
 | Eşzamanlılık | Aynı anda **tek iş** çalışır (lisans ve WebI sunucusu yükü). Diğer kullanıcılar çalışan işi izleyebilir. |
 | Durdurma | Yeni rapor açılmaz; o anda işlenen raporlar bitirilir, rapor dosyası yazılır. Yarım kalan rapor olmaz. |
 | Dönüştürme onayı | "DÖNÜŞTÜR" yazılmadan başlamaz. Uygulama **yedek almaz**; önce LCMBIAR vb. ile yedek alın. |
+| Ortamlar | `Environments` listesindeki her ortam (ör. PROD, TEST) ekranda seçilir. Klasör ID'leri ortama özeldir; ortam değişince seçim temizlenir. |
+| Eşleme sürümü | Her çalıştırmada eşleme dosyasının istenen sürümü seçilebilir; varsayılan "etkin" sürümdür. Universe ID'leri ortama özel olduğu için doğru ortamın dosyasını seçin. |
 | Klasör ağacı | Her açılışta servis hesabıyla logon → sorgu → logoff yapılır, sonuç 10 dk saklanır. |
 | Kayıtlar | `DataDirectory` altında: `jobs\<iş>\` (job.json, log.txt, CSV rapor, results.json, mapping.xlsx), `mappings\`, `audit.log`. |
 
@@ -42,10 +44,14 @@ Konsol uygulamasıyla **aynı dönüşüm kodunu** çalıştıran web arayüzü.
      "AllowedGroups": [ "BANKA\\BO-Donusum-Ekibi" ],
      "RootFolderId": 23
    },
-   "SapBo": { "BaseUrl": "http://BO-SUNUCU:6405/biprws/", "UserName": "...", "Password": "...", ... }
+   "Environments": [
+     { "Name": "PROD", "SapBo": { "BaseUrl": "http://BO-PROD:6405/biprws/", "UserName": "svc_bo" } },
+     { "Name": "TEST", "SapBo": { "BaseUrl": "http://BO-TEST:6405/biprws/", "UserName": "svc_bo_test" } }
+   ],
+   "SapBo": { "AuthType": "secEnterprise", "MaxParallelism": 2, "BatchSize": 50, ... }
    ```
-   `AllowedGroups` boşsa uygulama başlamaz.
-7. **Şifre:** servis hesabı şifresini dosyaya yazmak yerine uygulama havuzunun ortam değişkeni olarak verin: IIS Manager → Configuration Editor → `system.applicationHost/applicationPools` → havuz → `environmentVariables` → `SapBo__Password`. Dosyaya yazıyorsanız `appsettings.json` NTFS iznini yöneticiler + havuz kimliğiyle sınırlayın. **Bu dosyayı repoya göndermeyin.**
+   `Environments` içindeki her ortam yalnızca farklı olan değerleri yazar; gerisi ortak `SapBo` bölümünden gelir. `Environments` hiç yoksa `SapBo` bölümü tek ortam ("Varsayılan") olarak kullanılır. `AllowedGroups` boşsa uygulama başlamaz.
+7. **Şifre:** servis hesabı şifresini dosyaya yazmak yerine uygulama havuzunun ortam değişkeni olarak verin: IIS Manager → Configuration Editor → `system.applicationHost/applicationPools` → havuz → `environmentVariables` → her ortam için `Environments__0__SapBo__Password`, `Environments__1__SapBo__Password` (sayı, ortamın listedeki sırası; 0'dan başlar). Dosyaya yazıyorsanız `appsettings.json` NTFS iznini yöneticiler + havuz kimliğiyle sınırlayın. **Bu dosyayı repoya göndermeyin.**
 8. **Klasör izni:** `DataDirectory` klasörüne havuz kimliği için **Modify** izni verin.
 9. **Ağ:** sunucudan BO RESTful adresine (ör. 6405) erişim olmalı.
 

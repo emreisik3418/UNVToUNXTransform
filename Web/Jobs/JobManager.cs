@@ -19,7 +19,6 @@ namespace UNVToUNXMigration.Web.Jobs;
 public class JobManager
 {
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
-    private readonly IConfiguration _configuration;
     private readonly MappingStore _mappings;
     private readonly AuditLog _audit;
     private readonly ILogger<JobManager> _log;
@@ -28,9 +27,8 @@ public class JobManager
     private RunningJob? _current;
     private RunningJob? _lastFinished;
 
-    public JobManager(IConfiguration configuration, IOptions<WebOptions> options, MappingStore mappings, AuditLog audit, ILogger<JobManager> log)
+    public JobManager(IOptions<WebOptions> options, MappingStore mappings, AuditLog audit, ILogger<JobManager> log)
     {
-        _configuration = configuration;
         _mappings = mappings;
         _audit = audit;
         _log = log;
@@ -45,6 +43,7 @@ public class JobManager
         public required JobLogger Logger { get; init; }
         public required MigrationProgress Progress { get; init; }
         public required CancellationTokenSource Cancellation { get; init; }
+        public required IConfiguration Configuration { get; init; }
     }
 
     public RunningJob? Current
@@ -67,12 +66,15 @@ public class JobManager
     public string JobDir(string id) => Path.Combine(_jobsDir, id);
 
     /// <summary>Starts a job, or returns the reason it cannot start.</summary>
-    public (RunningJob? Job, string? Error) TryStart(JobRequest request, List<string> folderNames, string user)
+    public (RunningJob? Job, string? Error) TryStart(JobRequest request, BoEnvironment env, List<string> folderNames, string user)
     {
-        var mapping = _mappings.Current();
-        if (mapping == null || !File.Exists(_mappings.CurrentPath))
+        var mapping = _mappings.Find(request.MappingVersion);
+        var mappingPath = mapping == null ? null : _mappings.PathOf(string.IsNullOrWhiteSpace(request.MappingVersion) ? "current" : mapping.Version);
+        if (mapping == null || mappingPath == null)
         {
-            return (null, "Etkin bir eşleme dosyası yok. Önce 'Eşleme dosyası' sekmesinden yükleyin.");
+            return (null, string.IsNullOrWhiteSpace(request.MappingVersion)
+                ? "Etkin bir eşleme dosyası yok. Önce 'Eşleme dosyası' sekmesinden yükleyin."
+                : "Seçilen eşleme dosyası sürümü bulunamadı.");
         }
         if (request.FolderIds.Count == 0)
         {
@@ -95,6 +97,8 @@ public class JobManager
                 Id = id,
                 StartedBy = user,
                 StartedAt = DateTimeOffset.Now,
+                Environment = env.Name,
+                EnvironmentHost = env.Host,
                 DryRun = request.DryRun,
                 VerifyAfterSave = !request.DryRun && request.VerifyAfterSave,
                 FolderIds = request.FolderIds,
@@ -103,7 +107,7 @@ public class JobManager
                 MappingName = mapping.OriginalName
             };
             // The job keeps its own copy, so a new upload never changes a running job.
-            File.Copy(_mappings.CurrentPath, Path.Combine(dir, "mapping.xlsx"));
+            File.Copy(mappingPath, Path.Combine(dir, "mapping.xlsx"));
             Save(record);
 
             var job = new RunningJob
@@ -111,10 +115,11 @@ public class JobManager
                 Record = record,
                 Logger = new JobLogger(Path.Combine(dir, "log.txt")),
                 Progress = new MigrationProgress(),
-                Cancellation = new CancellationTokenSource()
+                Cancellation = new CancellationTokenSource(),
+                Configuration = env.Configuration
             };
             _current = job;
-            _audit.Write(user, "job.start", new { id, request.DryRun, record.VerifyAfterSave, request.FolderIds, mapping = mapping.Version });
+            _audit.Write(user, "job.start", new { id, environment = env.Name, request.DryRun, record.VerifyAfterSave, request.FolderIds, mapping = mapping.Version });
             _ = Task.Run(() => RunAsync(job));
             return (job, null);
         }
@@ -148,10 +153,10 @@ public class JobManager
         ServiceProvider? provider = null;
         try
         {
-            logger.LogInformation($"Job {record.Id} started by {record.StartedBy}: {(record.DryRun ? "DRY RUN (check only)" : "CONVERSION")}, folders {string.Join(", ", record.FolderIds)}, mapping file '{record.MappingName}' ({record.MappingVersion}).");
+            logger.LogInformation($"Job {record.Id} started by {record.StartedBy} on environment '{record.Environment}' ({record.EnvironmentHost}): {(record.DryRun ? "DRY RUN (check only)" : "CONVERSION")}, folders {string.Join(", ", record.FolderIds)}, mapping file '{record.MappingName}' ({record.MappingVersion}).");
 
             var services = new ServiceCollection();
-            services.AddMigrationServices(_configuration);
+            services.AddMigrationServices(job.Configuration);
             services.AddSingleton<ILogger>(logger);
             services.AddSingleton(job.Progress);
             services.PostConfigure<ApplicationConfiguration>(o =>

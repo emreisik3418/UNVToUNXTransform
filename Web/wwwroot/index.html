@@ -34,15 +34,27 @@
       <div id="runBusy" class="notice notice-warn hidden"></div>
 
       <div class="card">
-        <h2><span class="step">1</span> Klasörler</h2>
-        <p class="muted">Seçilen klasörler alt klasörleriyle birlikte taranır. Aynı rapor birden fazla klasörde olsa da bir kez işlenir.</p>
+        <h2><span class="step">1</span> Ortam</h2>
         <div class="row">
-          <input id="folderIdInput" type="text" inputmode="numeric" placeholder="Klasör SI_ID, ör. 12345" autocomplete="off">
+          <select id="envSelect"></select>
+          <span id="envHost" class="muted small"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2><span class="step">2</span> Klasörler</h2>
+        <p class="muted">Seçilen klasörler alt klasörleriyle birlikte taranır. Aynı rapor birden fazla klasörde olsa da bir kez işlenir.</p>
+        <div class="row row-top">
+          <textarea id="folderIdInput" rows="2" placeholder="Klasör ID'leri: tek tek ya da toplu, ör. 1234, 6789 veya Excel'den alt alta yapıştırın" autocomplete="off"></textarea>
           <button id="folderAddBtn" class="btn">Ekle</button>
           <button id="treeToggleBtn" class="btn btn-ghost">Klasör ağacından seç</button>
         </div>
         <div id="folderMsg" class="field-msg"></div>
-        <div id="folderChips" class="chips"></div>
+        <div class="chips-head">
+          <div id="folderChips" class="chips"></div>
+          <button id="folderClearBtn" class="btn btn-ghost hidden">Tümünü temizle</button>
+        </div>
+        <div id="folderRestore" class="small hidden"></div>
         <div id="treePanel" class="tree-panel hidden">
           <div class="tree-head"><span>CMS klasörleri</span><span class="muted small">Klasör adına tıklayarak açın, "Ekle" ile seçin</span></div>
           <ul id="tree" class="tree"></ul>
@@ -50,7 +62,7 @@
       </div>
 
       <div class="card">
-        <h2><span class="step">2</span> İşlem</h2>
+        <h2><span class="step">3</span> İşlem</h2>
         <div class="modes">
           <label class="mode">
             <input type="radio" name="mode" value="dry" checked>
@@ -65,8 +77,11 @@
       </div>
 
       <div class="card">
-        <h2><span class="step">3</span> Eşleme dosyası</h2>
-        <div id="runMapping" class="muted">Yükleniyor…</div>
+        <h2><span class="step">4</span> Eşleme dosyası</h2>
+        <div class="row">
+          <select id="mappingSelect"></select>
+        </div>
+        <div id="runMapping" class="muted small"></div>
       </div>
 
       <div class="actions">
@@ -114,7 +129,7 @@
         <div class="card-head"><h2>Çalıştırma geçmişi</h2><button id="historyRefresh" class="btn btn-ghost">Yenile</button></div>
         <div class="table-wrap">
           <table class="table" id="historyTable">
-            <thead><tr><th>Başlangıç</th><th>Kullanıcı</th><th>İşlem</th><th>Klasörler</th><th>Durum</th><th>Sonuç</th><th>Süre</th></tr></thead>
+            <thead><tr><th>Başlangıç</th><th>Kullanıcı</th><th>Ortam</th><th>İşlem</th><th>Klasörler</th><th>Durum</th><th>Sonuç</th><th>Süre</th></tr></thead>
             <tbody></tbody>
           </table>
         </div>

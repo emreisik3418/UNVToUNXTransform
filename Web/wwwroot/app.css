@@ -187,3 +187,11 @@ dialog::backdrop { background: rgba(15, 23, 36, .45); }
 }
 .tile-link { cursor: pointer; }
 .tile-link:hover { background: #f7f9fb; }
+textarea { font: inherit; padding: 7px 10px; border: 1px solid #c9cfd8; border-radius: 6px; min-width: 360px; resize: vertical; background: #fff; }
+textarea:focus, select:focus { outline: 2px solid #9cc3ec; border-color: var(--accent); }
+select { font: inherit; padding: 7px 10px; border: 1px solid #c9cfd8; border-radius: 6px; background: #fff; min-width: 280px; max-width: 100%; }
+.row-top { align-items: flex-start; }
+.chips-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.chips-head .btn { margin-top: 6px; }
+#folderRestore { margin-top: 8px; }
+@media (max-width: 760px) { textarea, select { min-width: 0; width: 100%; } }

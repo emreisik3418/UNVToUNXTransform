@@ -40,6 +40,12 @@ public class MappingStore
         Directory.GetFiles(_historyDir, "*.json").Select(ReadInfo).Where(i => i != null).Select(i => i!)
             .OrderByDescending(i => i.UploadedAt).ToList();
 
+    /// <summary>A version by name ("current" = the active one), or null.</summary>
+    public MappingFileInfo? Find(string? version) =>
+        string.IsNullOrWhiteSpace(version) || version == "current"
+            ? Current()
+            : History().FirstOrDefault(i => i.Version == version);
+
     public string? PathOf(string version)
     {
         if (version == "current")
